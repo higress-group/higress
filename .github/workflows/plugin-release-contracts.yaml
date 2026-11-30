@@ -81,7 +81,7 @@ jobs:
           # Adapt only the pinned source to the current import API and equivalent version constant.
           sed -i \
             -e 's/original, err := loadCandidateImport/_, original, err := loadCandidateImport/g' \
-            -e 's/cppHotfixVersion/legacyCPPImportVersion/g' \
+            -e 's/cpp[A-Za-z]*Version/legacyCPPImportVersion/g' \
             "$path"
           printf 'baseline=%s\nfixed=%s\n' "$baseline" "$EXPECTED_HEAD" > out/release-contracts/history-strip-baseline.txt
           cd tools/plugin-release
@@ -102,6 +102,11 @@ jobs:
           cp "$path" /tmp/managed-bindings-adoption-fixed.go
           trap 'cp /tmp/managed-bindings-adoption-fixed.go "$path"; rm -f /tmp/managed-bindings-adoption-fixed.go' EXIT
           git show "$baseline:tools/plugin-release/managed_bindings.go" > "$path"
+          # Adapt only the pinned source to the current import API and equivalent version constant.
+          sed -i \
+            -e 's/original, err := loadCandidateImport/_, original, err := loadCandidateImport/g' \
+            -e 's/cpp[A-Za-z]*Version/legacyCPPImportVersion/g' \
+            "$path"
           printf 'baseline=%s\nfixed=%s\n' "$baseline" "$EXPECTED_HEAD" > out/release-contracts/first-adoption-baseline.txt
           cd tools/plugin-release
           for mutation in structured-evidence active-cpp-catalog; do
@@ -111,9 +116,10 @@ jobs:
           done
           grep -F 'stripped first structured evidence entered legacy compatibility' ../../out/release-contracts/first-adoption-structured-evidence-baseline.log
           grep -F 'active C++ catalog entered legacy compatibility without import bindings' ../../out/release-contracts/first-adoption-active-cpp-catalog-baseline.log
+          cd ../..
           cp /tmp/managed-bindings-adoption-fixed.go "$path"
           git diff --exit-code -- "$path"
-          printf 'structured-evidence=red/green; active-cpp-catalog=red/green\n' > ../../out/release-contracts/first-adoption-red-green.txt
+          printf 'structured-evidence=red/green; active-cpp-catalog=red/green\n' > out/release-contracts/first-adoption-red-green.txt
       - name: Hash evidence
         if: always()
         run: cd out/release-contracts && sha256sum * > SHA256SUMS
