@@ -152,7 +152,7 @@ func importFixture(t *testing.T) (string, string, string, string, string, string
 
 func TestManagedCPPExplicitImportPreservesArtifactSourceAndTuple(t *testing.T) {
 	root, catalogPath, previousPath, freeze, candidatePath, historyPath, original := importFixture(t)
-	plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", "", candidatePath, historyPath)
+	plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", candidatePath, historyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestManagedCPPImportFailsClosed(t *testing.T) {
 				mustRun(t, root, "git", "commit", "-qm", "drift")
 				freeze, _ = resolveCommit(root, "HEAD")
 			}
-			if _, err := buildPlanWithImports(root, catalog, previous, "", freeze, "2.1.0", "", "", candidate, history); err == nil {
+			if _, err := buildPlanWithImports(root, catalog, previous, "", freeze, "2.1.0", "", candidate, history); err == nil {
 				t.Fatal("invalid candidate/history import accepted")
 			}
 		})
@@ -314,7 +314,7 @@ func TestManagedCPPFirstImportRejectsEachOccupiedDifferentTag(t *testing.T) {
 	for _, id := range sortedCPPIDs() {
 		t.Run(id, func(t *testing.T) {
 			root, catalogPath, previousPath, freeze, candidatePath, historyPath, evidence := importFixture(t)
-			plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", "", candidatePath, historyPath)
+			plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", candidatePath, historyPath)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -344,7 +344,7 @@ func TestManagedCPPImportCaptureIsReadOnlyAndHasNoBuildFallback(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Run(map[bool]string{false: "reuse-all-nine", true: "candidate-404-zero-write"}[missing], func(t *testing.T) {
 			root, catalogPath, previousPath, freeze, candidatePath, historyPath, original := importFixture(t)
-			plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", "", candidatePath, historyPath)
+			plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", candidatePath, historyPath)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -390,7 +390,7 @@ func TestManagedCPPImportCaptureIsReadOnlyAndHasNoBuildFallback(t *testing.T) {
 
 func TestManagedCPPImportedSnapshotVerifiesPreparationAndMergedHeads(t *testing.T) {
 	root, catalogPath, previousPath, freeze, candidatePath, historyPath, evidence := importFixture(t)
-	plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", "", candidatePath, historyPath)
+	plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", candidatePath, historyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
