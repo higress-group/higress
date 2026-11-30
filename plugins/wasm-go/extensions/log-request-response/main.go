@@ -223,7 +223,11 @@ func processStreamingBody(
 // and sets it as a property in the Envoy filter state with the specified key.
 // This ensures proper escaping of special characters when the value is included in JSON.
 func setPropertyWithMarshal(key string, value string) {
-	marshalled, _ := json.Marshal(value)
+	marshalled, err := json.Marshal(value)
+	if err != nil || len(marshalled) < 2 {
+		log.Errorf("failed to marshal json string, err: %v, raw string is: %s", err, value)
+		return
+	}
 	if err := proxywasm.SetProperty([]string{key}, marshalled[1:len(marshalled)-1]); err != nil {
 		log.Errorf("failed to set %s in filter state, err: %v, raw:\n%s", key, err, value)
 	}

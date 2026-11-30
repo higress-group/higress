@@ -16,29 +16,33 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
+	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/higress-group/wasm-go/pkg/test"
 	"github.com/stretchr/testify/require"
 )
+
+var propertyStringCases = []struct{ name, value, want string }{
+	{"plain", "plain", "plain"},
+	{"empty", "", ""},
+	{"unicode", "引号\"与\\反斜杠\n\r\t", `引号\"与\\反斜杠\n\r\t`},
+	{"html", "<script>&", `\u003cscript\u003e\u0026`},
+	{"control", string([]byte{0, 1, 31, 255}), `\u0000\u0001\u001f\ufffd`},
+	{"line-separators", "\u2028\u2029", `\u2028\u2029`},
+}
 
 func TestPropertyStringEncoding(t *testing.T) {
 	test.RunGoTest(t, func(t *testing.T) {
 		host, _ := test.NewTestHost(json.RawMessage(`{}`))
 		defer host.Reset()
-		cases := []struct{ value, want string }{
-			{"", ""},
-			{"plain", "plain"},
-			{"引号\"与\\反斜杠\n\r\t", `引号\"与\\反斜杠\n\r\t`},
-			{"<script>&", `\u003cscript\u003e\u0026`},
-			{string([]byte{0, 1, 31, 255}), `\u0000\u0001\u001f\ufffd`},
-			{"\u2028\u2029", `\u2028\u2029`},
-		}
-		for _, tc := range cases {
-			setPropertyWithMarshal("encoding-test", tc.value)
-			got, err := host.GetProperty([]string{"encoding-test"})
+		for i, tc := range propertyStringCases {
+			key := fmt.Sprintf("encoding-test-%d", i)
+			setPropertyWithMarshal(key, tc.value)
+			got, err := host.GetProperty([]string{key})
 			if tc.value == "" {
-				// SetProperty rejects an empty value; preserve the existing behavior.
+				// A failed empty write must not depend on a previous case's property.
 				require.Error(t, err)
 				continue
 			}
@@ -46,4 +50,26 @@ func TestPropertyStringEncoding(t *testing.T) {
 			require.Equal(t, tc.want, string(got))
 		}
 	})
+}
+
+func TestRequestBodyStringEncoding(t *testing.T) {
+	for _, tc := range propertyStringCases {
+		t.Run(tc.name, func(t *testing.T) {
+			test.RunTest(t, func(t *testing.T) {
+				host, status := test.NewTestHost(json.RawMessage(`{"request":{"body":{"enabled":true,"maxSize":1048576,"contentTypes":["text/plain"]}}}`))
+				defer host.Reset()
+				require.Equal(t, types.OnPluginStartStatusOK, status)
+				host.CallOnHttpRequestHeaders([][2]string{{":authority", "test.com"}, {":path", "/"}, {":method", "POST"}, {"content-type", "text/plain"}})
+				host.CallOnHttpRequestBody([]byte(tc.value))
+				got, err := host.GetProperty([]string{logKeyRequestBody})
+				if tc.value == "" {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, tc.want, string(got))
+				}
+				host.CompleteHttp()
+			})
+		})
+	}
 }
