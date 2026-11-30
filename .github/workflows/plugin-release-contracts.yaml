@@ -74,10 +74,15 @@ jobs:
         run: |
           set -euo pipefail
           baseline=bfdb58a428eed22ccbcb32634841a0fb7264de90
-          path=tools/plugin-release/managed_bindings.go
+          path="$GITHUB_WORKSPACE/tools/plugin-release/managed_bindings.go"
           cp "$path" /tmp/managed-bindings-fixed.go
           trap 'cp /tmp/managed-bindings-fixed.go "$path"; rm -f /tmp/managed-bindings-fixed.go' EXIT
-          git show "$baseline:$path" > "$path"
+          git show "$baseline:tools/plugin-release/managed_bindings.go" > "$path"
+          # Adapt only the pinned source to the current import API and equivalent version constant.
+          sed -i \
+            -e 's/original, err := loadCandidateImport/_, original, err := loadCandidateImport/g' \
+            -e 's/cppHotfixVersion/legacyCPPImportVersion/g' \
+            "$path"
           printf 'baseline=%s\nfixed=%s\n' "$baseline" "$EXPECTED_HEAD" > out/release-contracts/history-strip-baseline.txt
           cd tools/plugin-release
           if timeout 5m go test -p 1 -parallel 1 -count=1 -run '^TestManagedHistoryCannotDowngradeToLegacyByDeletingAllNewFields$' ./... > ../../out/release-contracts/history-strip-baseline.log 2>&1; then
