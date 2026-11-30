@@ -16,6 +16,8 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "common/base64.h"
 #include "gmock/gmock.h"
@@ -262,6 +264,57 @@ TEST_F(HmacAuthTest, SignWithConsumer) {
             FilterHeadersStatus::Continue);
 }
 
+// The gateway replaces the consumer identity instead of appending to it: a
+// client-supplied X-Mse-Consumer is removed before its own value is written,
+// and that asserted value is never removed again during the same request.
+TEST_F(HmacAuthTest, SignWithConsumerReplacesClientIdentity) {
+  headers_ = {
+      {":path", "/Third/Tools/checkSign"},
+      {":method", "GET"},
+      {"accept", "application/json"},
+      {"content-type", "application/json"},
+      {"x-ca-timestamp", "1646365291734"},
+      {"x-ca-nonce", "787dd0c2-7bd8-41cd-9c19-62c05ea524a2"},
+      {"x-ca-key", "appKey"},
+      {"x-ca-signature-headers", "x-ca-key,x-ca-nonce,x-ca-timestamp"},
+      {"x-ca-signature", "EdJSFAMOWyXZOpXhevZnjuS0ZafnwnCqaSk5hz+tXo8="},
+  };
+  std::string configuration = R"(
+{
+  "consumers": [{"key": "appKey", "secret": "appSecret", "name": "consumer"}],
+  "_rules_": [
+    {
+      "_match_route_":["test"],
+      "allow":["consumer"]
+    }
+  ]
+})";
+  route_name_ = "test";
+  config_.set(configuration);
+  EXPECT_TRUE(root_context_->configure(configuration.size()));
+  std::vector<std::string> identity_ops;
+  EXPECT_CALL(*mock_context_,
+              removeHeaderMapValue(WasmHeaderMapType::RequestHeaders,
+                                   std::string_view("X-Mse-Consumer")))
+      .WillRepeatedly([&](WasmHeaderMapType, std::string_view) {
+        identity_ops.push_back("remove");
+        return WasmResult::Ok;
+      });
+  EXPECT_CALL(*mock_context_,
+              addHeaderMapValue(WasmHeaderMapType::RequestHeaders,
+                                std::string_view("X-Mse-Consumer"), testing::_))
+      .WillRepeatedly([&](WasmHeaderMapType, std::string_view,
+                          std::string_view value) {
+        identity_ops.push_back("add:" + std::string(value));
+        return WasmResult::Ok;
+      });
+  EXPECT_EQ(context_->onRequestHeaders(0, false),
+            FilterHeadersStatus::Continue);
+  ASSERT_EQ(identity_ops.size(), 2u);
+  EXPECT_EQ(identity_ops[0], "remove");
+  EXPECT_EQ(identity_ops[1], "add:consumer");
+}
+
 TEST_F(HmacAuthTest, ParamInBody) {
   headers_ = {
       {":path", "/http2test/test?param1=test"},
@@ -375,6 +428,60 @@ TEST_F(HmacAuthTest, ParamInBodyWithConsumer) {
             FilterHeadersStatus::Continue);
   EXPECT_EQ(context_->onRequestBody(body.size(), true),
             FilterDataStatus::Continue);
+}
+
+// Same identity contract on the form-body path: the client value is dropped in
+// the header phase, and verifying the body must not remove the asserted value.
+TEST_F(HmacAuthTest, ParamInBodyWithConsumerReplacesClientIdentity) {
+  headers_ = {
+      {":path", "/Third/User/getNyAccessToken"},
+      {":method", "POST"},
+      {"accept", "application/json"},
+      {"content-type", "application/x-www-form-urlencoded"},
+      {"x-ca-timestamp", "1646646682418"},
+      {"x-ca-nonce", "ca5a6753-b76c-4fff-a9d9-e5bb643e8cdf"},
+      {"x-ca-key", "appKey"},
+      {"x-ca-signature-headers", "x-ca-key,x-ca-nonce,x-ca-timestamp"},
+      {"x-ca-signature", "gmf9xq0hc95Hmt+7G+OocS009ka3v1v0rvfshKzYc3w="},
+  };
+  std::string configuration = R"(
+{
+  "consumers": [{"key": "appKey", "secret": "appSecret", "name": "consumer"}],
+  "_rules_": [
+    {
+      "_match_route_":["test"],
+      "allow":["consumer"]
+    }
+  ]
+})";
+  route_name_ = "test";
+  config_.set(configuration);
+  EXPECT_TRUE(root_context_->configure(configuration.size()));
+  std::string body("nickname=nickname&room_id=6893&uuid=uuid&photo=photo");
+  body_.set(body);
+  std::vector<std::string> identity_ops;
+  EXPECT_CALL(*mock_context_,
+              removeHeaderMapValue(WasmHeaderMapType::RequestHeaders,
+                                   std::string_view("X-Mse-Consumer")))
+      .WillRepeatedly([&](WasmHeaderMapType, std::string_view) {
+        identity_ops.push_back("remove");
+        return WasmResult::Ok;
+      });
+  EXPECT_CALL(*mock_context_,
+              addHeaderMapValue(WasmHeaderMapType::RequestHeaders,
+                                std::string_view("X-Mse-Consumer"), testing::_))
+      .WillRepeatedly([&](WasmHeaderMapType, std::string_view,
+                          std::string_view value) {
+        identity_ops.push_back("add:" + std::string(value));
+        return WasmResult::Ok;
+      });
+  EXPECT_EQ(context_->onRequestHeaders(0, false),
+            FilterHeadersStatus::Continue);
+  EXPECT_EQ(context_->onRequestBody(body.size(), true),
+            FilterDataStatus::Continue);
+  ASSERT_EQ(identity_ops.size(), 2u);
+  EXPECT_EQ(identity_ops[0], "remove");
+  EXPECT_EQ(identity_ops[1], "add:consumer");
 }
 
 TEST_F(HmacAuthTest, ParamInBodyWrongSignature) {
