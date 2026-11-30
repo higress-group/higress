@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
+
+const managedImportFixtureDate = "946684800 +0000"
 
 func activateCPPFixture(catalog *Catalog) {
 	catalog.ConsoleMarketplace = &ConsoleMarketplacePolicy{RequiredForStable: true, Bundles: map[string]ConsoleMarketplaceBundle{}}
@@ -33,9 +36,69 @@ func activateCPPFixture(catalog *Catalog) {
 	}
 }
 
+func prepareManagedCPPFixture(t *testing.T, targetVersion string) (string, string, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("GIT_AUTHOR_DATE", managedImportFixtureDate)
+	t.Setenv("GIT_COMMITTER_DATE", managedImportFixtureDate)
+	mustRun(t, root, "git", "init", "-q")
+	mustRun(t, root, "git", "config", "user.name", "test")
+	mustRun(t, root, "git", "config", "user.email", "test@example.com")
+	mustWrite(t, filepath.Join(root, "plugins/wasm-go/extensions/demo/main.go"), "package main\n")
+	mustWrite(t, filepath.Join(root, "plugins/wasm-go/extensions/demo/VERSION"), "1.0.0\n")
+	mustWrite(t, filepath.Join(root, "plugins/wasm-rust/extensions/.gitkeep"), "")
+	for _, path := range []string{".bazelrc", ".bazelversion", "BUILD", "Dockerfile", "Makefile", "WORKSPACE", "bazel/wasm.bzl", "common/route_rule_matcher.h"} {
+		mustWrite(t, filepath.Join(root, "plugins/wasm-cpp", path), "fixture\n")
+	}
+	catalog := Catalog{SchemaVersion: catalogSchemaVersion, Registry: "registry.example", SharedInputGroups: map[string][]string{"cpp-workspace": {
+		"plugins/wasm-cpp/.bazelrc", "plugins/wasm-cpp/.bazelversion", "plugins/wasm-cpp/BUILD", "plugins/wasm-cpp/Dockerfile",
+		"plugins/wasm-cpp/Makefile", "plugins/wasm-cpp/WORKSPACE", "plugins/wasm-cpp/bazel/**", "plugins/wasm-cpp/common/**",
+	}}, ConsumerInventories: map[string][]ConsumerInventory{}, Plugins: []Plugin{{LogicalID: "demo", Implementation: "go", SourceDir: "plugins/wasm-go/extensions/demo", Image: "plugins/demo", ReleaseEligible: true, ArtifactInputs: []string{"plugins/wasm-go/extensions/demo/**"}}}}
+	ids := make([]string, 0, len(managedCPPSources))
+	for id := range managedCPPSources {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		source := "plugins/wasm-cpp/extensions/" + managedCPPSources[id]
+		mustWrite(t, filepath.Join(root, source, "plugin.cc"), "// fixture\n")
+		mustWrite(t, filepath.Join(root, source, "VERSION"), "2.0.0\n")
+		catalog.Plugins = append(catalog.Plugins, Plugin{LogicalID: id, Implementation: "cpp", SourceDir: source, Image: "plugins/" + id, ReleaseEligible: false, UnmanagedReason: "archived-import", ArtifactInputs: []string{source + "/**"}, SharedInputGroups: []string{"cpp-workspace"}})
+		for _, consumer := range []string{"console", "pluginServer"} {
+			catalog.ConsumerInventories[consumer] = append(catalog.ConsumerInventories[consumer], ConsumerInventory{Key: id, Classification: "unmanaged", Reason: "archived-import"})
+		}
+	}
+	for _, source := range excludedCPPSources {
+		mustWrite(t, filepath.Join(root, "plugins/wasm-cpp/extensions", source, ".keep"), "")
+	}
+	catalogPath := filepath.Join(root, "catalog.json")
+	if err := writeCanonical(catalogPath, catalog); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, root, "git", "add", ".")
+	mustRun(t, root, "git", "commit", "-q", "-m", "base")
+	base, err := resolveCommit(root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		path := filepath.Join(root, "plugins/wasm-cpp/extensions", managedCPPSources[id], "VERSION")
+		if err := os.WriteFile(path, []byte(targetVersion+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustRun(t, root, "git", "add", ".")
+	mustRun(t, root, "git", "commit", "-q", "-m", "source")
+	target, err := resolveCommit(root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root, catalogPath, base, target
+}
+
 func importFixture(t *testing.T) (string, string, string, string, string, string, CandidateEvidenceFile) {
 	t.Helper()
-	root, catalogPath, base, _ := prepareCPPHotfixFixture(t, cppHotfixVersion)
+	root, catalogPath, base, _ := prepareManagedCPPFixture(t, legacyCPPImportVersion)
 	var catalog Catalog
 	if _, err := readJSON(catalogPath, &catalog); err != nil {
 		t.Fatal(err)
@@ -45,23 +108,23 @@ func importFixture(t *testing.T) (string, string, string, string, string, string
 	mustRun(t, root, "git", "add", ".")
 	mustRun(t, root, "git", "commit", "-qm", "tracked source catalog")
 	artifactSource, _ := resolveCommit(root, "HEAD")
-	oldPlan, err := buildPlanWithMode(root, catalogPath, "", base, artifactSource, "2.0.1", "", releaseModeCPPHotfix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldEvidence := CandidateEvidenceFile{Plugins: map[string]CandidateEvidence{}}
-	for _, entry := range oldPlan.Plugins {
-		oldEvidence.Plugins[entry.LogicalID] = CandidateEvidence{CandidateRef: "registry.example/candidates/" + entry.LogicalID + ":old-plan@sha256:" + strings.Repeat("c", 64), Digest: "sha256:" + strings.Repeat("c", 64), SourceCommit: artifactSource, InputHash: entry.InputHash}
-	}
 	imports := "plugins/release/imports/fixture"
+	for _, name := range []string{"source-plan.json", "source-snapshot.json", "source-evidence.json"} {
+		archived := filepath.Join("testdata", "managed-cpp-import-baseline", name)
+		mustWrite(t, filepath.Join(root, imports, name), string(mustRead(t, archived)))
+	}
 	sourcePlan, sourceEvidence, sourceSnapshot := imports+"/source-plan.json", imports+"/source-evidence.json", imports+"/source-snapshot.json"
-	mustCanonical(t, filepath.Join(root, sourcePlan), oldPlan)
-	mustCanonical(t, filepath.Join(root, sourceEvidence), oldEvidence)
-	oldSnapshot, err := renderSnapshotWithMode(catalogPath, filepath.Join(root, sourcePlan), "", filepath.Join(root, sourceEvidence), "", releaseModeCPPHotfix)
-	if err != nil {
+	var archivedPlan Plan
+	if _, err := readJSON(filepath.Join(root, sourcePlan), &archivedPlan); err != nil {
 		t.Fatal(err)
 	}
-	mustCanonical(t, filepath.Join(root, sourceSnapshot), oldSnapshot)
+	if archivedPlan.SourceCommit != artifactSource || archivedPlan.BaseCommit != base {
+		t.Fatalf("archived fixture does not replay deterministic commits: got base %s and source %s", base, artifactSource)
+	}
+	var originalEvidence CandidateEvidenceFile
+	if _, err := readJSON(filepath.Join(root, sourceEvidence), &originalEvidence); err != nil {
+		t.Fatal(err)
+	}
 	sourceCatalog := imports + "/source-catalog.json"
 	mustWrite(t, filepath.Join(root, sourceCatalog), string(mustRead(t, trackedCatalog)))
 	proof := func(relative string) ProofRef {
@@ -84,12 +147,12 @@ func importFixture(t *testing.T) (string, string, string, string, string, string
 	freeze, _ := resolveCommit(root, "HEAD")
 	previousPath := filepath.Join(root, "previous.json")
 	mustCanonical(t, previousPath, Snapshot{SchemaVersion: 1, GatewayVersion: "2.0.0", SourceCommit: artifactSource, ProvenanceMode: "candidate", Plugins: []SnapshotEntry{}})
-	return root, catalogPath, previousPath, freeze, candidatePath, historyPath, oldEvidence
+	return root, catalogPath, previousPath, freeze, candidatePath, historyPath, originalEvidence
 }
 
 func TestManagedCPPExplicitImportPreservesArtifactSourceAndTuple(t *testing.T) {
 	root, catalogPath, previousPath, freeze, candidatePath, historyPath, original := importFixture(t)
-	plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", "", candidatePath, historyPath)
+	plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", candidatePath, historyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +170,7 @@ func TestManagedCPPExplicitImportPreservesArtifactSourceAndTuple(t *testing.T) {
 	planPath, evidencePath := filepath.Join(root, "plan.json"), filepath.Join(root, "merged.json")
 	mustCanonical(t, planPath, plan)
 	mustCanonical(t, evidencePath, original)
-	snapshot, err := renderSnapshotAtRoot(root, catalogPath, planPath, previousPath, evidencePath, "", "")
+	snapshot, err := renderSnapshotAtRoot(root, catalogPath, planPath, previousPath, evidencePath, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +183,7 @@ func TestManagedCPPExplicitImportPreservesArtifactSourceAndTuple(t *testing.T) {
 }
 
 func TestManagedCPPImportFailsClosed(t *testing.T) {
-	for _, mutation := range []string{"missing-both", "missing-history", "missing-candidate", "proof-bytes", "source", "version", "input", "reference", "previous", "hotfix", "untracked"} {
+	for _, mutation := range []string{"missing-both", "missing-history", "missing-candidate", "proof-bytes", "source", "version", "input", "reference", "previous", "untracked"} {
 		t.Run(mutation, func(t *testing.T) {
 			root, catalog, previous, freeze, candidate, history, _ := importFixture(t)
 			switch mutation {
@@ -151,11 +214,6 @@ func TestManagedCPPImportFailsClosed(t *testing.T) {
 				mustCanonical(t, path, evidence)
 			case "previous":
 				mustCanonical(t, previous, Snapshot{SchemaVersion: 1, GatewayVersion: "2.0.0", SourceCommit: freeze, ProvenanceMode: "candidate", Plugins: []SnapshotEntry{{LogicalID: "basic-auth", Implementation: "cpp", Version: "2.0.1"}}})
-			case "hotfix":
-				if _, err := buildPlanWithImports(root, catalog, "", freeze, freeze, "2.1.0", "", releaseModeCPPHotfix, candidate, history); err == nil {
-					t.Fatal("hotfix accepted imports")
-				}
-				return
 			case "untracked":
 				data := mustRead(t, filepath.Join(root, candidate))
 				candidate = "plugins/release/imports/untracked.json"
@@ -166,7 +224,7 @@ func TestManagedCPPImportFailsClosed(t *testing.T) {
 				mustRun(t, root, "git", "commit", "-qm", "drift")
 				freeze, _ = resolveCommit(root, "HEAD")
 			}
-			if _, err := buildPlanWithImports(root, catalog, previous, "", freeze, "2.1.0", "", "", candidate, history); err == nil {
+			if _, err := buildPlanWithImports(root, catalog, previous, "", freeze, "2.1.0", "", candidate, history); err == nil {
 				t.Fatal("invalid candidate/history import accepted")
 			}
 		})
@@ -176,7 +234,7 @@ func TestManagedCPPImportFailsClosed(t *testing.T) {
 func TestManagedCPPFixedCatalogStatesAndDirectorySet(t *testing.T) {
 	for _, mutation := range []string{"valid-unmanaged", "valid-managed", "partial", "new-directory", "missing-excluded", "excluded-id", "source", "image", "consumer", "inventory", "bundle"} {
 		t.Run(mutation, func(t *testing.T) {
-			root, catalogPath, _, _ := prepareCPPHotfixFixture(t, cppHotfixVersion)
+			root, catalogPath, _, _ := prepareManagedCPPFixture(t, legacyCPPImportVersion)
 			var catalog Catalog
 			_, _ = readJSON(catalogPath, &catalog)
 			if mutation != "valid-unmanaged" {
@@ -256,7 +314,7 @@ func TestManagedCPPFirstImportRejectsEachOccupiedDifferentTag(t *testing.T) {
 	for _, id := range sortedCPPIDs() {
 		t.Run(id, func(t *testing.T) {
 			root, catalogPath, previousPath, freeze, candidatePath, historyPath, evidence := importFixture(t)
-			plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", "", candidatePath, historyPath)
+			plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", candidatePath, historyPath)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -286,7 +344,7 @@ func TestManagedCPPImportCaptureIsReadOnlyAndHasNoBuildFallback(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Run(map[bool]string{false: "reuse-all-nine", true: "candidate-404-zero-write"}[missing], func(t *testing.T) {
 			root, catalogPath, previousPath, freeze, candidatePath, historyPath, original := importFixture(t)
-			plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", "", candidatePath, historyPath)
+			plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", candidatePath, historyPath)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -332,7 +390,7 @@ func TestManagedCPPImportCaptureIsReadOnlyAndHasNoBuildFallback(t *testing.T) {
 
 func TestManagedCPPImportedSnapshotVerifiesPreparationAndMergedHeads(t *testing.T) {
 	root, catalogPath, previousPath, freeze, candidatePath, historyPath, evidence := importFixture(t)
-	plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", "", candidatePath, historyPath)
+	plan, err := buildPlanWithImports(root, catalogPath, previousPath, "", freeze, "2.1.0", "", candidatePath, historyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +401,7 @@ func TestManagedCPPImportedSnapshotVerifiesPreparationAndMergedHeads(t *testing.
 	planPath, evidencePath, snapshotPath := filepath.Join(root, "plan.json"), releaseEvidencePath(root, Snapshot{GatewayVersion: plan.GatewayVersion}), filepath.Join(root, "snapshot.json")
 	mustCanonical(t, planPath, plan)
 	mustCanonical(t, evidencePath, evidence)
-	snapshot, err := renderSnapshotAtRoot(root, catalogPath, planPath, previousPath, evidencePath, "", "")
+	snapshot, err := renderSnapshotAtRoot(root, catalogPath, planPath, previousPath, evidencePath, "")
 	if err != nil {
 		t.Fatal(err)
 	}

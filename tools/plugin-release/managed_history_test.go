@@ -147,7 +147,7 @@ func testManagedHistoryPublicationMatrix(t *testing.T, implementation string) {
 				if err := replayHistoryEvidence(root, plan, previous, evidence.HistoryEvidence); err != nil {
 					t.Fatal(err)
 				}
-				snapshot, err := renderSnapshotAtRoot(root, filepath.Join(root, "catalog.json"), filepath.Join(root, "plan.json"), filepath.Join(root, "previous.json"), output, "", "")
+				snapshot, err := renderSnapshotAtRoot(root, filepath.Join(root, "catalog.json"), filepath.Join(root, "plan.json"), filepath.Join(root, "previous.json"), output, "")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -194,7 +194,7 @@ func TestManagedHistoryRejectsForgedPublished404InResolve(t *testing.T) {
 			})
 			evidencePath := releaseEvidencePath(root, Snapshot{GatewayVersion: plan.GatewayVersion})
 			mustCanonical(t, evidencePath, evidence)
-			snapshot, err := renderSnapshotAtRoot(root, filepath.Join(root, "catalog.json"), filepath.Join(root, "plan.json"), filepath.Join(root, "previous.json"), evidencePath, "", "")
+			snapshot, err := renderSnapshotAtRoot(root, filepath.Join(root, "catalog.json"), filepath.Join(root, "plan.json"), filepath.Join(root, "previous.json"), evidencePath, "")
 			if err != nil {
 				t.Fatalf("offline structural rendering must not guess registry: %v", err)
 			}
@@ -348,7 +348,7 @@ func TestManagedHistoryCannotDowngradeToLegacyByDeletingAllNewFields(t *testing.
 	}
 	evidencePath := releaseEvidencePath(root, Snapshot{GatewayVersion: plan.GatewayVersion})
 	mustCanonical(t, evidencePath, evidence)
-	snapshot, err := renderSnapshotAtRoot(root, filepath.Join(root, "catalog.json"), filepath.Join(root, "plan.json"), filepath.Join(root, "previous.json"), evidencePath, "", "")
+	snapshot, err := renderSnapshotAtRoot(root, filepath.Join(root, "catalog.json"), filepath.Join(root, "plan.json"), filepath.Join(root, "previous.json"), evidencePath, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +390,7 @@ func TestManagedBindingsCannotStripFirstAdoptionSignals(t *testing.T) {
 		}
 		evidencePath := releaseEvidencePath(root, Snapshot{GatewayVersion: plan.GatewayVersion})
 		mustCanonical(t, evidencePath, evidence)
-		snapshot, err := renderSnapshotAtRoot(root, filepath.Join(root, "catalog.json"), filepath.Join(root, "plan.json"), filepath.Join(root, "previous.json"), evidencePath, "", "")
+		snapshot, err := renderSnapshotAtRoot(root, filepath.Join(root, "catalog.json"), filepath.Join(root, "plan.json"), filepath.Join(root, "previous.json"), evidencePath, "")
 		if err != nil {
 			t.Fatal(err)
 		}

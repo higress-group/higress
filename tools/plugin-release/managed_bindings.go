@@ -44,17 +44,22 @@ func validatePlanImports(root string, catalog Catalog, plan Plan, previous Snaps
 			return errors.New("C++ imports cannot override a previous current")
 		}
 	}
-	manifest, original, err := loadCandidateImport(root, *candidateProof, plan.SourceCommit, catalog)
+	manifest, originalPlan, original, err := loadCandidateImport(root, *candidateProof, plan.SourceCommit, catalog)
 	if err != nil {
 		return err
+	}
+	originalEntries := map[string]PlanEntry{}
+	for _, entry := range originalPlan.Plugins {
+		originalEntries[entry.LogicalID] = entry
 	}
 	for _, planned := range plan.Plugins {
 		if planned.CandidateImport == nil {
 			continue
 		}
 		old, ok := original.Plugins[planned.LogicalID]
+		originalEntry, imported := originalEntries[planned.LogicalID]
 		actual, present := evidence.Plugins[planned.LogicalID]
-		if !ok || !present || planned.PreviousVersion != "" || planned.Version != cppHotfixVersion || planned.ArtifactSourceCommit != manifest.SourceCommit || planned.InputHash != old.InputHash ||
+		if !ok || !imported || !present || planned.PreviousVersion != "" || planned.Version != originalEntry.Version || planned.ArtifactSourceCommit != manifest.SourceCommit || planned.InputHash != old.InputHash || planned.InputHash != originalEntry.InputHash ||
 			actual.CandidateRef != old.CandidateRef || actual.Digest != old.Digest || actual.InputHash != old.InputHash || actual.SourceCommit != old.SourceCommit || !reflect.DeepEqual(actual.Lineage, old.Lineage) || old.WasmSHA256 != "" && old.WasmSHA256 != actual.WasmSHA256 {
 			return fmt.Errorf("%s: imported candidate tuple was replaced", planned.LogicalID)
 		}
@@ -235,7 +240,7 @@ func verifyManagedBindings(root string, catalog Catalog, snapshot Snapshot, plan
 }
 
 func verifyRetainedCandidateImport(root string, catalog Catalog, entry SnapshotEntry, committed string) error {
-	manifest, original, err := loadCandidateImport(root, *entry.CandidateImport, "", catalog)
+	manifest, originalPlan, original, err := loadCandidateImport(root, *entry.CandidateImport, "", catalog)
 	if err != nil {
 		return err
 	}
@@ -245,7 +250,12 @@ func verifyRetainedCandidateImport(root string, catalog Catalog, entry SnapshotE
 		}
 	}
 	old, ok := original.Plugins[entry.LogicalID]
-	if !ok || entry.Version != cppHotfixVersion || entry.SourceCommit != manifest.SourceCommit || entry.Digest != old.Digest || entry.CandidateRef != old.CandidateRef || entry.InputHash != old.InputHash {
+	originalEntries := map[string]PlanEntry{}
+	for _, planned := range originalPlan.Plugins {
+		originalEntries[planned.LogicalID] = planned
+	}
+	planned, imported := originalEntries[entry.LogicalID]
+	if !ok || !imported || entry.Version != planned.Version || entry.SourceCommit != manifest.SourceCommit || entry.Digest != old.Digest || entry.CandidateRef != old.CandidateRef || entry.InputHash != old.InputHash || entry.InputHash != planned.InputHash {
 		return errors.New("retained imported candidate tuple drift")
 	}
 	return nil
@@ -315,7 +325,7 @@ func commandCaptureHistoryEvidence(args []string) error {
 	}
 	for _, selected := range plan.Plugins {
 		if selected.CandidateImport != nil {
-			_, original, err := loadCandidateImport(*root, *selected.CandidateImport, plan.SourceCommit, catalog)
+			_, _, original, err := loadCandidateImport(*root, *selected.CandidateImport, plan.SourceCommit, catalog)
 			if err != nil {
 				return err
 			}

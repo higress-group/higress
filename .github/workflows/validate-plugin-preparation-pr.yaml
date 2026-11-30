@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           (cd tools/plugin-release && go test ./... && go run . validate-catalog --root ../.. --catalog ../../plugins/release/catalog.json)
           test "$(git rev-parse HEAD)" = "$PREPARATION_HEAD"
-          git diff --name-only "$BASE_SHA" "$PREPARATION_HEAD" | grep -E '^plugins/release/snapshots/([0-9]+\.[0-9]+\.[0-9]+|cpp-hotfix-2\.0\.1)\.json$' > /tmp/changed-snapshots || true
+          git diff --name-only "$BASE_SHA" "$PREPARATION_HEAD" | grep -E '^plugins/release/snapshots/[0-9]+\.[0-9]+\.[0-9]+\.json$' > /tmp/changed-snapshots || true
           test -s /tmp/changed-snapshots || { echo "No snapshot changed; catalog-only validation complete."; exit 0; }
           while read -r snapshot; do
             mode=$(jq -r .provenanceMode "$snapshot")
@@ -50,7 +50,6 @@ jobs:
             case "$mode" in
               candidate | mixed)
                 release_id="$gateway"
-                if [ "$snapshot" = plugins/release/snapshots/cpp-hotfix-2.0.1.json ]; then release_id=cpp-hotfix-2.0.1; fi
                 plan="plugins/release/plans/$release_id.json"
                 evidence="plugins/release/evidence/$release_id.json"
                 test -f "$plan"; test -f "$evidence"
@@ -74,9 +73,7 @@ jobs:
                   )' "$snapshot" >/dev/null
                 args=(verify-snapshot --root ../.. --catalog ../../plugins/release/catalog.json --snapshot "../../$snapshot" --plan "../../$plan" --expected-source "$source" --committed-source "$PREPARATION_HEAD" --resolve --oci-source candidate)
                 marker=$(jq -r '.bootstrapEvidence.path // empty' "$snapshot")
-                if [ "$release_id" = cpp-hotfix-2.0.1 ]; then
-                  args+=(--mode=cpp-hotfix)
-                elif [ -n "$marker" ]; then
+                if [ -n "$marker" ]; then
                   # First managed release: bootstrap mode is explicit snapshot
                   # provenance, never inferred from a missing previous-snapshot
                   # file. The release tool recomputes the committed evidence

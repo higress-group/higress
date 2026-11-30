@@ -3,14 +3,6 @@ name: Prepare Immutable Plugin Release
 on:
   workflow_dispatch:
     inputs:
-      release_mode:
-        description: "Ordinary managed release or the restricted nine-plugin C++ hotfix"
-        required: true
-        default: "standard"
-        type: choice
-        options:
-          - standard
-          - cpp-hotfix
       gateway_version:
         description: "Stable Higress version for the reviewed preparation PR"
         required: true
@@ -65,7 +57,6 @@ jobs:
         with:
           version: 1.2.3
       - name: Preflight ORAS public manifest resolution
-        if: ${{ inputs.release_mode != 'cpp-hotfix' }}
         env:
           TARGET_REF: ${{ inputs.target_ref }}
         run: |
@@ -165,7 +156,6 @@ jobs:
           version: 1.2.3
       - name: Validate immutable inputs
         env:
-          RELEASE_MODE: ${{ inputs.release_mode }}
           GATEWAY_VERSION: ${{ inputs.gateway_version }}
           TARGET_REF: ${{ inputs.target_ref }}
           PREVIOUS: ${{ inputs.previous_snapshot }}
@@ -189,13 +179,7 @@ jobs:
             git ls-files --error-unmatch -- "$manifest" >/dev/null
             test -f "$manifest"; test ! -L "$manifest"
           done
-          if [ "$RELEASE_MODE" = cpp-hotfix ]; then
-            test -z "$CANDIDATE_IMPORT"; test -z "$HISTORY_IMPORT"
-            test -z "$PREVIOUS"
-            test -z "$BOOTSTRAP_BASE"
-            test "$OVERRIDES" = '{}'
-            git merge-base --is-ancestor 392b64e8cce43e63d3207f00ba5c8fe2ff8921d9 "$TARGET_REF"
-          elif [ -n "$PREVIOUS" ]; then
+          if [ -n "$PREVIOUS" ]; then
             [[ "$PREVIOUS" =~ ^plugins/release/snapshots/[0-9]+\.[0-9]+\.[0-9]+\.json$ ]]
             test -f "$PREVIOUS"
             test -z "$BOOTSTRAP_BASE"
@@ -209,7 +193,6 @@ jobs:
           printf '%s' "$OVERRIDES" | jq -Rse -cS 'fromjson | if type == "object" and all(to_entries[]; (.key | test("^[a-z0-9][a-z0-9._-]*$")) and (.value | type == "string" and test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"))) then . else error("version_overrides must map safe logical plugin IDs to stable SemVer strings") end' > /tmp/overrides.json
       - name: Validate catalog and deterministically plan
         env:
-          RELEASE_MODE: ${{ inputs.release_mode }}
           GATEWAY_VERSION: ${{ inputs.gateway_version }}
           TARGET_REF: ${{ inputs.target_ref }}
           PREVIOUS: ${{ inputs.previous_snapshot }}
@@ -226,11 +209,8 @@ jobs:
           source tools/hack/oras-retry.sh
           (cd tools/plugin-release && go run . validate-catalog --root ../.. --catalog ../../plugins/release/catalog.json)
           mkdir -p plugins/release/snapshots plugins/release/plans plugins/release/evidence plugins/release/bootstrap-evidence plugins/release/imports
-          if [ "$RELEASE_MODE" = cpp-hotfix ]; then
-            release_id=cpp-hotfix-2.0.1
-            (cd tools/plugin-release && go run . plan --mode=cpp-hotfix --root ../.. --catalog ../../plugins/release/catalog.json --gateway-version "$GATEWAY_VERSION" --target "$TARGET_REF" --base 392b64e8cce43e63d3207f00ba5c8fe2ff8921d9 --output /tmp/plan.json)
-          elif [ -z "$PREVIOUS" ]; then
-            release_id="$GATEWAY_VERSION"
+          release_id="$GATEWAY_VERSION"
+          if [ -z "$PREVIOUS" ]; then
             # The bootstrap capture resolves the complete public catalog
             # read-only. A 401/403 there is an authorization/configuration
             # error, never an absent artifact. Reuse the existing protected
@@ -248,7 +228,6 @@ jobs:
             (cd tools/plugin-release && go run . "${args[@]}")
             cp /tmp/bootstrap-evidence.json "plugins/release/bootstrap-evidence/$GATEWAY_VERSION.json"
           else
-            release_id="$GATEWAY_VERSION"
             args=(plan --root ../.. --catalog ../../plugins/release/catalog.json --gateway-version "$GATEWAY_VERSION" --target "$TARGET_REF" --overrides /tmp/overrides.json --output /tmp/plan.json --previous "../../$PREVIOUS")
             if [ -n "$CANDIDATE_IMPORT" ]; then args+=(--candidate-import "$CANDIDATE_IMPORT" --history-import "$HISTORY_IMPORT"); fi
             (cd tools/plugin-release && go run . "${args[@]}")
@@ -283,7 +262,6 @@ jobs:
           REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
           REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
           GATEWAY_VERSION: ${{ inputs.gateway_version }}
-          RELEASE_MODE: ${{ inputs.release_mode }}
         run: |
           set -euo pipefail
           source tools/hack/oras-retry.sh
@@ -539,11 +517,9 @@ jobs:
             digest=$(resolve_or_build_candidate "$candidate" "$implementation" "$source" "$build_name" "$source_commit" "$version" "$input_hash" /tmp/plugin-release-prepare)
             jq --arg id "$id" --arg ref "${candidate%@*}@$digest" --arg digest "$digest" --arg commit "$source_commit" --arg hash "$input_hash" '.plugins[$id]={candidateRef:$ref,digest:$digest,sourceCommit:$commit,inputHash:$hash}' /tmp/candidates.json >/tmp/candidates.next && mv /tmp/candidates.next /tmp/candidates.json
           done
-          release_id="$GATEWAY_VERSION"
-          if [ "$RELEASE_MODE" = cpp-hotfix ]; then release_id=cpp-hotfix-2.0.1; fi
-          cp /tmp/candidates.json "plugins/release/evidence/$release_id.json"
+          cp /tmp/candidates.json "plugins/release/evidence/$GATEWAY_VERSION.json"
       - name: Read imported bytes and capture calibrated history publication evidence
-        if: ${{ !inputs.dry_run && inputs.release_mode != 'cpp-hotfix' }}
+        if: ${{ !inputs.dry_run }}
         env:
           PREVIOUS: ${{ inputs.previous_snapshot }}
           GATEWAY_VERSION: ${{ inputs.gateway_version }}
@@ -555,7 +531,6 @@ jobs:
           mv /tmp/merged-candidates.json /tmp/candidates.json
           cp /tmp/candidates.json "plugins/release/evidence/$GATEWAY_VERSION.json"
       - name: Sweep public registry for planned tag conflicts
-        if: ${{ inputs.release_mode != 'cpp-hotfix' }}
         env:
           GATEWAY_VERSION: ${{ inputs.gateway_version }}
           PREVIOUS: ${{ inputs.previous_snapshot }}
@@ -592,7 +567,7 @@ jobs:
             echo "Migration preflight ($probe_mode): no planned version tag is occupied by a different artifact." >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Upload migration preflight report
-        if: ${{ always() && inputs.release_mode != 'cpp-hotfix' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: plugin-release-migration-report-${{ inputs.gateway_version }}
@@ -605,20 +580,14 @@ jobs:
         env:
           GATEWAY_VERSION: ${{ inputs.gateway_version }}
           PREVIOUS: ${{ inputs.previous_snapshot }}
-          RELEASE_MODE: ${{ inputs.release_mode }}
         run: |
           set -euo pipefail
           mkdir -p plugins/release/snapshots
           release_id="$GATEWAY_VERSION"
           args=(render-snapshot --catalog ../../plugins/release/catalog.json --plan /tmp/plan.json --candidate-evidence /tmp/candidates.json)
           args+=(--root ../..)
-          if [ "$RELEASE_MODE" = cpp-hotfix ]; then
-            release_id=cpp-hotfix-2.0.1
-            args+=(--mode=cpp-hotfix)
-          else
-            args+=(--migration-report /tmp/migration-report.json)
-            if [ -n "$PREVIOUS" ]; then args+=(--previous "../../$PREVIOUS"); else args+=(--previous /tmp/bootstrap-snapshot.json --bootstrap-evidence /tmp/bootstrap-evidence.json); fi
-          fi
+          args+=(--migration-report /tmp/migration-report.json)
+          if [ -n "$PREVIOUS" ]; then args+=(--previous "../../$PREVIOUS"); else args+=(--previous /tmp/bootstrap-snapshot.json --bootstrap-evidence /tmp/bootstrap-evidence.json); fi
           args+=(--output "../../plugins/release/snapshots/$release_id.json")
           (cd tools/plugin-release && go run . "${args[@]}")
           sha256sum "plugins/release/snapshots/$release_id.json" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -637,18 +606,15 @@ jobs:
           GH_TOKEN: ${{ steps.pr-app-token.outputs.token }}
           GATEWAY_VERSION: ${{ inputs.gateway_version }}
           TARGET_REF: ${{ inputs.target_ref }}
-          RELEASE_MODE: ${{ inputs.release_mode }}
           PREVIOUS: ${{ inputs.previous_snapshot }}
         run: |
           set -euo pipefail
-          RELEASE_MODE="${RELEASE_MODE:-standard}"
           # The generated PR must fork the exact main/code-freeze commit. If
           # main moved while candidates built, reprepare from the new freeze.
           gh auth setup-git
           git fetch --no-tags origin main
           test "$(git rev-parse refs/remotes/origin/main)" = "$TARGET_REF"
           release_id="$GATEWAY_VERSION"
-          if [ "$RELEASE_MODE" = cpp-hotfix ]; then release_id=cpp-hotfix-2.0.1; fi
           branch="release/plugin-snapshot-$release_id"
           git config user.name "higress-release-bot"; git config user.email "release-bot@higress.io"
           git checkout -B "$branch"
@@ -656,13 +622,7 @@ jobs:
           git commit -s -m "chore: prepare plugin snapshot $GATEWAY_VERSION" || true
           preparation_head=$(git rev-parse HEAD)
           verify_args=(verify-snapshot --root ../.. --catalog ../../plugins/release/catalog.json --snapshot "../../plugins/release/snapshots/$release_id.json" --plan "../../plugins/release/plans/$release_id.json" --expected-source "$TARGET_REF" --committed-source "$preparation_head" --resolve --oci-source candidate)
-          if [ "$RELEASE_MODE" = cpp-hotfix ]; then
-            verify_args+=(--mode=cpp-hotfix)
-          elif [ -n "$PREVIOUS" ]; then
-            verify_args+=(--previous "../../$PREVIOUS")
-          else
-            verify_args+=(--previous /tmp/bootstrap-snapshot.json)
-          fi
+          if [ -n "$PREVIOUS" ]; then verify_args+=(--previous "../../$PREVIOUS"); else verify_args+=(--previous /tmp/bootstrap-snapshot.json); fi
           (cd tools/plugin-release && go run . "${verify_args[@]}")
           git push --force-with-lease origin "$branch"
           # BEGIN preparation-pr-contract
@@ -675,11 +635,7 @@ jobs:
           if [ "$(jq -er '[.entries[] | select(.state == "blocked")] | length' /tmp/migration-report.json)" -gt 0 ]; then
             body="$body"$'\n\n'"$(cat /tmp/migration-report.md)"
           fi
-          if [ "$release_id" = "$GATEWAY_VERSION" ]; then
-            label="release/$GATEWAY_VERSION"
-          else
-            label="release/$release_id"
-          fi
+          label="release/$GATEWAY_VERSION"
           # promote verifies this exact label on the merged PR and fails closed
           # without it, so the label must exist before the PR is opened. Label
           # management requires the release App installation to hold label write

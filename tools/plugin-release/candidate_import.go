@@ -14,6 +14,8 @@ import (
 	"strings"
 )
 
+const legacyCPPImportVersion = "2.0.1"
+
 var wasmHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func validPinnedCandidateReference(reference, digest string) bool {
@@ -127,56 +129,124 @@ func effectiveArtifactSource(plan Plan, entry PlanEntry) (string, error) {
 	return entry.ArtifactSourceCommit, nil
 }
 
-func loadCandidateImport(root string, proof ProofRef, freeze string, catalog Catalog) (CandidateImport, CandidateEvidenceFile, error) {
+func validateManagedImportCatalog(c Catalog) error {
+	seen := map[string]bool{}
+	for _, p := range c.Plugins {
+		source, ok := managedCPPSources[p.LogicalID]
+		if !ok {
+			continue
+		}
+		expectedSource := "plugins/wasm-cpp/extensions/" + source
+		if p.Implementation != "cpp" || p.SourceDir != expectedSource || p.Image != "plugins/"+p.LogicalID || p.ReleaseEligible {
+			return fmt.Errorf("%s: invalid archived managed C++ catalog identity or release eligibility", p.LogicalID)
+		}
+		if !reflect.DeepEqual(p.ArtifactInputs, []string{expectedSource + "/**"}) || !reflect.DeepEqual(p.SharedInputGroups, []string{"cpp-workspace"}) {
+			return fmt.Errorf("%s: archived managed import must hash its complete extension and cpp-workspace inputs", p.LogicalID)
+		}
+		seen[p.LogicalID] = true
+	}
+	if len(seen) != len(managedCPPSources) {
+		missing := []string{}
+		for id := range managedCPPSources {
+			if !seen[id] {
+				missing = append(missing, id)
+			}
+		}
+		sort.Strings(missing)
+		return fmt.Errorf("archived managed import catalog is incomplete: missing %v", missing)
+	}
+	return nil
+}
+
+func validateManagedImportPlan(plan Plan) error {
+	if plan.PreviousRelease != "" || len(plan.Deferred) != 0 || len(plan.Plugins) != len(managedCPPSources) {
+		return errors.New("archived managed import plan must contain exactly nine new entries without previous or deferred entries")
+	}
+	seen := map[string]bool{}
+	for _, entry := range plan.Plugins {
+		source, ok := managedCPPSources[entry.LogicalID]
+		parsed, parseErr := parseSemver(entry.Version)
+		if !ok || seen[entry.LogicalID] || parseErr != nil || parsed.prerelease != "" || entry.Version != legacyCPPImportVersion || entry.Implementation != "cpp" ||
+			entry.SourceDir != "plugins/wasm-cpp/extensions/"+source || entry.Image != "plugins/"+entry.LogicalID ||
+			entry.PreviousVersion != "" || entry.Backfill || !digestPattern.MatchString(entry.InputHash) {
+			return fmt.Errorf("invalid archived managed import plan entry %q", entry.LogicalID)
+		}
+		seen[entry.LogicalID] = true
+	}
+	return nil
+}
+
+func validateManagedImportSnapshot(snapshot Snapshot, plan Plan) error {
+	if snapshot.ProvenanceMode != "candidate" || snapshot.PreviousRelease != "" || snapshot.BootstrapEvidence != nil ||
+		snapshot.MigrationPreflight != nil || len(snapshot.Plugins) != len(managedCPPSources) {
+		return errors.New("archived managed import snapshot must contain exactly nine candidate entries without ordinary release state")
+	}
+	planned := map[string]PlanEntry{}
+	for _, entry := range plan.Plugins {
+		planned[entry.LogicalID] = entry
+	}
+	seen := map[string]bool{}
+	for _, entry := range snapshot.Plugins {
+		original, ok := planned[entry.LogicalID]
+		if !ok || seen[entry.LogicalID] || entry.Version != original.Version || entry.Implementation != "cpp" || entry.ProvenanceMode != "candidate" ||
+			entry.Backfill || entry.Migration != nil || !reflect.DeepEqual(entry.Consumers, PluginConsumers{}) {
+			return fmt.Errorf("invalid archived managed import snapshot entry %q", entry.LogicalID)
+		}
+		seen[entry.LogicalID] = true
+	}
+	return nil
+}
+
+func loadCandidateImport(root string, proof ProofRef, freeze string, catalog Catalog) (CandidateImport, Plan, CandidateEvidenceFile, error) {
 	var manifest CandidateImport
 	var originalCatalog Catalog
 	var originalPlan Plan
 	var originalSnapshot Snapshot
 	var evidence CandidateEvidenceFile
 	if _, err := readProof(root, proof, freeze, &manifest); err != nil {
-		return manifest, evidence, err
+		return manifest, originalPlan, evidence, err
 	}
 	if manifest.SchemaVersion != 1 || manifest.Repository != "higress-group/higress" || !commitPattern.MatchString(manifest.SourceCommit) {
-		return manifest, evidence, errors.New("invalid candidate import manifest identity")
+		return manifest, originalPlan, evidence, errors.New("invalid candidate import manifest identity")
 	}
 	if freeze != "" {
 		if err := requireAncestor(root, manifest.SourceCommit, freeze); err != nil {
-			return manifest, evidence, err
+			return manifest, originalPlan, evidence, err
 		}
 	}
 	catalogData, err := readProof(root, manifest.Catalog, freeze, &originalCatalog)
 	if err != nil {
-		return manifest, evidence, err
+		return manifest, originalPlan, evidence, err
 	}
 	originalBytes, err := repositoryBytesAtCommit(root, manifest.SourceCommit, "plugins/release/catalog.json")
 	if err != nil || !bytes.Equal(catalogData, originalBytes) {
-		return manifest, evidence, errors.New("import catalog is not the artifact source's tracked catalog")
+		return manifest, originalPlan, evidence, errors.New("import catalog is not the artifact source's tracked catalog")
 	}
 	for _, item := range []struct {
 		proof ProofRef
 		value any
 	}{{manifest.Plan, &originalPlan}, {manifest.Snapshot, &originalSnapshot}, {manifest.Evidence, &evidence}} {
 		if _, err := readProof(root, item.proof, freeze, item.value); err != nil {
-			return manifest, evidence, err
+			return manifest, originalPlan, evidence, err
 		}
 	}
-	if err := validateCPPHotfixCatalog(originalCatalog); err != nil {
-		return manifest, evidence, err
+	if err := validateManagedImportCatalog(originalCatalog); err != nil {
+		return manifest, originalPlan, evidence, err
 	}
 	if err := validatePlanProvenance(originalPlan, catalogData); err != nil {
-		return manifest, evidence, err
+		return manifest, originalPlan, evidence, err
 	}
-	if err := validateCPPHotfixPlan(originalPlan); err != nil {
-		return manifest, evidence, err
+	if err := validateManagedImportPlan(originalPlan); err != nil {
+		return manifest, originalPlan, evidence, err
 	}
-	if err := validateCPPHotfixSnapshot(originalSnapshot); err != nil {
-		return manifest, evidence, err
+	if err := validateManagedImportSnapshot(originalSnapshot, originalPlan); err != nil {
+		return manifest, originalPlan, evidence, err
 	}
 	if originalSnapshot.SchemaVersion != 1 || originalSnapshot.CatalogSHA256 != sha256Hex(catalogData) ||
 		originalSnapshot.PlanID != originalPlan.PlanID || originalSnapshot.GatewayVersion != originalPlan.GatewayVersion ||
 		originalPlan.SourceCommit != manifest.SourceCommit || originalSnapshot.SourceCommit != manifest.SourceCommit ||
 		len(evidence.Plugins) != len(managedCPPSources) || evidence.HistoryEvidence != nil || originalPlan.HistoryImport != nil || originalSnapshot.HistoryImport != nil {
-		return manifest, evidence, errors.New("original import evidence has inconsistent provenance")
+		return manifest, originalPlan, evidence, errors.New("original import evidence has inconsistent provenance")
 	}
 	for _, planned := range originalPlan.Plugins {
 		var originalPlugin, currentPlugin Plugin
@@ -200,18 +270,18 @@ func loadCandidateImport(root string, proof ProofRef, freeze string, catalog Cat
 		if !ok || planned.CandidateImport != nil || planned.ArtifactSourceCommit != "" || snapshotEntry.CandidateImport != nil || len(snapshotEntry.History) != 0 ||
 			originalCatalog.Registry != catalog.Registry || currentPlugin.SourceDir != originalPlugin.SourceDir || currentPlugin.Image != originalPlugin.Image ||
 			!reflect.DeepEqual(currentPlugin.ArtifactInputs, originalPlugin.ArtifactInputs) || !reflect.DeepEqual(currentPlugin.SharedInputGroups, originalPlugin.SharedInputGroups) {
-			return manifest, evidence, fmt.Errorf("%s imported identity or input selection changed", planned.LogicalID)
+			return manifest, originalPlan, evidence, fmt.Errorf("%s imported identity or input selection changed", planned.LogicalID)
 		}
 		for _, group := range originalPlugin.SharedInputGroups {
 			if !reflect.DeepEqual(originalCatalog.SharedInputGroups[group], catalog.SharedInputGroups[group]) {
-				return manifest, evidence, errors.New("imported shared inputs changed")
+				return manifest, originalPlan, evidence, errors.New("imported shared inputs changed")
 			}
 		}
 		if !digestPattern.MatchString(proofEntry.Digest) || proofEntry.SourceCommit != manifest.SourceCommit || proofEntry.InputHash != planned.InputHash ||
 			!validPinnedCandidateReference(proofEntry.CandidateRef, proofEntry.Digest) || snapshotEntry.CandidateRef != proofEntry.CandidateRef || snapshotEntry.Digest != proofEntry.Digest ||
 			snapshotEntry.Implementation != planned.Implementation || snapshotEntry.SourceDir != planned.SourceDir || snapshotEntry.Image != planned.Image || snapshotEntry.Version != planned.Version ||
 			snapshotEntry.SourceCommit != manifest.SourceCommit || snapshotEntry.InputHash != proofEntry.InputHash || snapshotEntry.OCIRef != catalog.Registry+"/"+planned.Image+":"+planned.Version {
-			return manifest, evidence, fmt.Errorf("%s original candidate tuple mismatch", planned.LogicalID)
+			return manifest, originalPlan, evidence, fmt.Errorf("%s original candidate tuple mismatch", planned.LogicalID)
 		}
 		for _, commit := range []string{manifest.SourceCommit, freeze} {
 			if commit == "" {
@@ -219,12 +289,12 @@ func loadCandidateImport(root string, proof ProofRef, freeze string, catalog Cat
 			}
 			version, err := fileAtCommit(root, commit, currentPlugin.SourceDir+"/VERSION")
 			hash, hashErr := inputHash(root, commit, planned.Version, catalog, currentPlugin)
-			if err != nil || strings.TrimSpace(version) != cppHotfixVersion || hashErr != nil || hash != planned.InputHash {
-				return manifest, evidence, fmt.Errorf("%s imported VERSION or inputHash drift at %s", planned.LogicalID, commit)
+			if err != nil || strings.TrimSpace(version) != planned.Version || hashErr != nil || hash != planned.InputHash {
+				return manifest, originalPlan, evidence, fmt.Errorf("%s imported VERSION or inputHash drift at %s", planned.LogicalID, commit)
 			}
 		}
 	}
-	return manifest, evidence, nil
+	return manifest, originalPlan, evidence, nil
 }
 
 func bindPlanImports(root string, catalog Catalog, plan *Plan, previous Snapshot, candidatePath, historyPath string) error {
@@ -259,9 +329,13 @@ func bindPlanImports(root string, catalog Catalog, plan *Plan, previous Snapshot
 	if err != nil {
 		return err
 	}
-	manifest, evidence, err := loadCandidateImport(root, *candidateProof, plan.SourceCommit, catalog)
+	manifest, originalPlan, evidence, err := loadCandidateImport(root, *candidateProof, plan.SourceCommit, catalog)
 	if err != nil {
 		return err
+	}
+	originalEntries := map[string]PlanEntry{}
+	for _, entry := range originalPlan.Plugins {
+		originalEntries[entry.LogicalID] = entry
 	}
 	count := 0
 	for index := range plan.Plugins {
@@ -270,7 +344,8 @@ func bindPlanImports(root string, catalog Catalog, plan *Plan, previous Snapshot
 			continue
 		}
 		original, ok := evidence.Plugins[entry.LogicalID]
-		if !ok || entry.Version != cppHotfixVersion || original.InputHash != entry.InputHash || entry.PreviousVersion != "" {
+		originalEntry, planned := originalEntries[entry.LogicalID]
+		if !ok || !planned || entry.Version != originalEntry.Version || original.InputHash != entry.InputHash || originalEntry.InputHash != entry.InputHash || entry.PreviousVersion != "" {
 			return fmt.Errorf("%s does not match the imported candidate", entry.LogicalID)
 		}
 		entry.CandidateImport, entry.ArtifactSourceCommit = candidateProof, manifest.SourceCommit
