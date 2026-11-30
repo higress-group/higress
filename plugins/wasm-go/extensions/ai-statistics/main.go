@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -424,15 +424,36 @@ func getToolCallsFromBuffer(buffer *StreamingToolCallsBuffer) []ToolCall {
 		return nil
 	}
 
+	if len(buffer.ToolCalls) == 1 {
+		for index, tc := range buffer.ToolCalls {
+			if index >= 0 {
+				return []ToolCall{*tc}
+			}
+		}
+		return []ToolCall{}
+	}
+
+	result := make([]ToolCall, 0, len(buffer.ToolCalls))
+	// Probe only the entry count, never the maximum index. Contiguous indexes
+	// need no sorting or extra allocation.
+	for index := 0; index < len(buffer.ToolCalls); index++ {
+		tc, exists := buffer.ToolCalls[index]
+		if !exists {
+			break
+		}
+		result = append(result, *tc)
+	}
+	if len(result) == len(buffer.ToolCalls) {
+		return result
+	}
+	result = result[:0]
 	indexes := make([]int, 0, len(buffer.ToolCalls))
 	for index := range buffer.ToolCalls {
 		if index >= 0 {
 			indexes = append(indexes, index)
 		}
 	}
-	sort.Ints(indexes)
-
-	result := make([]ToolCall, 0, len(indexes))
+	slices.Sort(indexes)
 	for _, index := range indexes {
 		result = append(result, *buffer.ToolCalls[index])
 	}
@@ -1507,10 +1528,10 @@ func setSpanAttribute(key string, value interface{}) {
 
 // isErrorResponse checks whether the LLM response indicates an error.
 // Detects errors by:
-//  1. Response body contains non-null "error" field at root level (OpenAI/Anthropic format).
-//     Handles both raw JSON and SSE "data: " prefixed chunks, including multi-event
-//     streaming buffers.
-//  2. HTTP status code >= 400 as fallback when body is empty.
+// 1. Response body contains non-null "error" field at root level (OpenAI/Anthropic format).
+//    Handles both raw JSON and SSE "data: " prefixed chunks, including multi-event
+//    streaming buffers.
+// 2. HTTP status code >= 400 as fallback when body is empty.
 //
 // Note: some providers (e.g. Anthropic streaming responses) emit {"error":""}
 // even on success; an empty-string error is treated as not-an-error to avoid

@@ -15,31 +15,67 @@
 package main
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 )
 
-func TestToolCallSparseOrder(t *testing.T) {
-	buffer := &StreamingToolCallsBuffer{ToolCalls: map[int]*ToolCall{10000000: {Index: 10000000}, 2: {Index: 2}, 0: {Index: 0}, -1: {Index: -1}}}
-	got := getToolCallsFromBuffer(buffer)
-	indexes := make([]int, len(got))
-	for i, tc := range got {
-		indexes[i] = tc.Index
+func TestToolCallOrder(t *testing.T) {
+	cases := []struct {
+		name          string
+		indexes, want []int
+	}{
+		{"empty", nil, nil},
+		{"contiguous", []int{0, 1, 2}, []int{0, 1, 2}},
+		{"contiguous_shuffled", []int{2, 0, 1}, []int{0, 1, 2}},
+		{"contiguous_reverse", []int{2, 1, 0}, []int{0, 1, 2}},
+		{"sparse", []int{10000000, 2, 0}, []int{0, 2, 10000000}},
+		{"mixed_negative", []int{2, -1, 0}, []int{0, 2}},
+		{"negative_only", []int{-1, -2}, []int{}},
 	}
-	if !reflect.DeepEqual(indexes, []int{0, 2, 10000000}) {
-		t.Fatal(indexes)
+	if getToolCallsFromBuffer(nil) != nil {
+		t.Fatal("nil buffer changed")
 	}
-	if getToolCallsFromBuffer(nil) != nil || getToolCallsFromBuffer(&StreamingToolCallsBuffer{}) != nil {
-		t.Fatal("empty buffer changed")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buffer := &StreamingToolCallsBuffer{ToolCalls: make(map[int]*ToolCall)}
+			for _, index := range tc.indexes {
+				buffer.ToolCalls[index] = &ToolCall{Index: index, ID: fmt.Sprintf("call-%d", index), Function: ToolCallFunction{Name: "weather", Arguments: `{"city":"Beijing"}`}}
+			}
+			var want []ToolCall
+			if tc.want != nil {
+				want = make([]ToolCall, 0, len(tc.want))
+			}
+			for _, index := range tc.want {
+				want = append(want, ToolCall{Index: index, ID: fmt.Sprintf("call-%d", index), Function: ToolCallFunction{Name: "weather", Arguments: `{"city":"Beijing"}`}})
+			}
+			for attempt := 0; attempt < 20; attempt++ {
+				if got := getToolCallsFromBuffer(buffer); !reflect.DeepEqual(got, want) {
+					t.Fatalf("want %#v, got %#v", want, got)
+				}
+			}
+		})
 	}
 }
 
 var benchmarkToolCalls []ToolCall
 
-func BenchmarkToolCallSparseOrder(b *testing.B) {
-	for _, index := range []int{0, 10000000} {
-		buffer := &StreamingToolCallsBuffer{ToolCalls: map[int]*ToolCall{index: {Index: index}}}
-		b.Run(map[bool]string{true: "sparse", false: "dense"}[index > 0], func(b *testing.B) {
+func BenchmarkToolCallOrder(b *testing.B) {
+	for _, tc := range []struct {
+		name    string
+		indexes []int
+	}{
+		{"single/index-0", []int{0}}, {"single/index-1", []int{1}},
+		{"single/index-10000000", []int{10000000}},
+		{"multi/indexes-0-1-2", []int{0, 1, 2}},
+		{"multi/indexes-0-2-10000000", []int{0, 2, 10000000}},
+	} {
+		buffer := &StreamingToolCallsBuffer{ToolCalls: make(map[int]*ToolCall)}
+		for _, index := range tc.indexes {
+			buffer.ToolCalls[index] = &ToolCall{Index: index}
+		}
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				benchmarkToolCalls = getToolCallsFromBuffer(buffer)
 			}
