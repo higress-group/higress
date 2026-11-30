@@ -22,6 +22,7 @@ import (
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/higress-group/wasm-go/pkg/iface"
 	"github.com/higress-group/wasm-go/pkg/test"
+	"github.com/higress-group/wasm-go/pkg/wrapper"
 	"github.com/stretchr/testify/require"
 )
 
@@ -159,7 +160,58 @@ func newFakeHttpContext() *fakeHttpContext {
 
 func (c *fakeHttpContext) SetContext(key string, value interface{})          { c.values[key] = value }
 func (c *fakeHttpContext) GetContext(key string) interface{}                 { return c.values[key] }
-func (c *fakeHttpContext) GetStringContext(key, defaultValue string) string  { return defaultValue }
+func (c *fakeHttpContext) GetStringContext(key, defaultValue string) string {
+	if v, ok := c.values[key].(string); ok {
+		return v
+	}
+	return defaultValue
+}
+
+// recordingRedisClient records Set calls for end-of-stream history persistence tests.
+type recordingRedisClient struct {
+	wrapper.RedisClient
+	sets []struct {
+		key   string
+		value string
+	}
+}
+
+func (c *recordingRedisClient) Set(key string, value interface{}, callback wrapper.RedisResponseCallback) error {
+	c.sets = append(c.sets, struct {
+		key   string
+		value string
+	}{key: key, value: fmt.Sprint(value)})
+	return nil
+}
+
+func (c *recordingRedisClient) Expire(string, int, wrapper.RedisResponseCallback) error { return nil }
+
+func TestStreamLastChunkWithoutDelimiterStillSavesHistory(t *testing.T) {
+	fLog := &fakeLog{}
+	ctx := newFakeHttpContext()
+	ctx.SetContext(QuestionContextKey, "测试流式问题")
+	ctx.SetContext(StreamContextKey, struct{}{})
+	ctx.SetContext(IdentityKey, "Bearer user123")
+	// First complete SSE event already accumulated into the answer buffer.
+	ctx.SetContext(AnswerContentContextKey, "Hello")
+
+	redisClient := &recordingRedisClient{}
+	config := PluginConfig{
+		CacheKeyPrefix:        DefaultCacheKeyPrefix,
+		FillHistoryCnt:        3,
+		AnswerStreamValueFrom: KVExtractor{ResponseBody: "choices.0.delta.content"},
+		redisClient:           redisClient,
+	}
+
+	// Last callback carries residual bytes without a trailing "\n\n".
+	// Unpatched main returns early here and never calls saveChatHistory.
+	chunk := []byte(`data: {"choices":[{"delta":{"content":" World"}}]}`)
+	out := onHttpStreamResponseBody(ctx, config, chunk, true, fLog)
+	require.Equal(t, chunk, out)
+	require.Len(t, redisClient.sets, 1, "end-of-stream without SSE delimiter must still persist chat history")
+	require.Contains(t, redisClient.sets[0].value, `"content":"Hello World"`)
+	require.Contains(t, redisClient.sets[0].value, `"content":"测试流式问题"`)
+}
 func (c *fakeHttpContext) GetBoolContext(key string, defaultValue bool) bool { return defaultValue }
 func (c *fakeHttpContext) GetByteSliceContext(key string, d []byte) []byte   { return d }
 func (c *fakeHttpContext) GetUserAttribute(key string) interface{}           { return nil }

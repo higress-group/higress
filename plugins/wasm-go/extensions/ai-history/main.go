@@ -463,14 +463,18 @@ func onHttpStreamResponseBody(ctx wrapper.HttpContext, config PluginConfig, chun
 			} else {
 				lastMessage = chunk
 			}
-			if !strings.HasSuffix(string(lastMessage), "\n\n") {
-				log.Warnf("invalid lastMessage:%s", lastMessage)
-				return chunk
+			// End-of-stream does not guarantee a trailing "\n\n". Previously an
+			// incomplete final event caused an early return and skipped
+			// saveChatHistory even when AnswerContentContextKey already held
+			// content from earlier complete events.
+			if strings.HasSuffix(string(lastMessage), "\n\n") {
+				lastMessage = lastMessage[:len(lastMessage)-2]
+			} else {
+				log.Warnf("incomplete SSE delimiter on end-of-stream, flushing residual lastMessage:%s", lastMessage)
 			}
-			// remove the last \n\n
-			lastMessage = lastMessage[:len(lastMessage)-2]
 			value = processSSEMessage(ctx, config, string(lastMessage), log)
-		} else {
+		}
+		if value == "" {
 			tempContentI := ctx.GetContext(AnswerContentContextKey)
 			if tempContentI == nil {
 				return chunk
