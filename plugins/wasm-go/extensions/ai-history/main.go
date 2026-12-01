@@ -351,13 +351,15 @@ func processSSEMessage(ctx wrapper.HttpContext, config PluginConfig, sseMessage 
 		}
 		contentResult := gjson.Get(bodyJson, config.AnswerStreamValueFrom.ResponseBody)
 		// Only accumulate string deltas; object/array content is not chat text.
+		// Keep TrimQuote(...Raw) so JSON escapes stay escaped in stored history
+		// (same representation as main before this fix).
 		if contentResult.Exists() && contentResult.Type == gjson.String {
 			tempContentI := ctx.GetContext(AnswerContentContextKey)
 			if tempContentI == nil {
-				content = contentResult.String()
+				content = TrimQuote(contentResult.Raw)
 				ctx.SetContext(AnswerContentContextKey, content)
 			} else {
-				append := contentResult.String()
+				append := TrimQuote(contentResult.Raw)
 				prevContent, ok := tempContentI.(string)
 				if !ok {
 					log.Errorf("answer content in context has unexpected type %T, reset answer content", tempContentI)
@@ -457,9 +459,12 @@ func onHttpStreamResponseBody(ctx wrapper.HttpContext, config PluginConfig, chun
 			return chunk
 		}
 	} else {
+		// End-of-stream does not guarantee a trailing "\n\n", and the final
+		// callback may be empty while PartialMessageContextKey still holds an
+		// unterminated residual from a prior callback. Flush that residual too.
+		var lastMessage []byte
+		partialMessageI := ctx.GetContext(PartialMessageContextKey)
 		if len(chunk) > 0 {
-			var lastMessage []byte
-			partialMessageI := ctx.GetContext(PartialMessageContextKey)
 			if partialMessageI != nil {
 				pm, ok := partialMessageI.([]byte)
 				if !ok {
@@ -470,15 +475,21 @@ func onHttpStreamResponseBody(ctx wrapper.HttpContext, config PluginConfig, chun
 			} else {
 				lastMessage = chunk
 			}
-			// End-of-stream does not guarantee a trailing "\n\n". Previously an
-			// incomplete final event caused an early return and skipped
-			// saveChatHistory even when AnswerContentContextKey already held
-			// content from earlier complete events.
+		} else if partialMessageI != nil {
+			pm, ok := partialMessageI.([]byte)
+			if !ok {
+				log.Errorf("partial message in context has unexpected type %T, skip parsing last message", partialMessageI)
+				return chunk
+			}
+			lastMessage = pm
+		}
+		if len(lastMessage) > 0 {
 			if strings.HasSuffix(string(lastMessage), "\n\n") {
 				lastMessage = lastMessage[:len(lastMessage)-2]
 			} else {
 				log.Warnf("incomplete SSE delimiter on end-of-stream, flushing residual lastMessage:%s", lastMessage)
 			}
+			ctx.SetContext(PartialMessageContextKey, nil)
 			value = processSSEMessage(ctx, config, string(lastMessage), log)
 			// processSSEMessage may set ToolCallsContextKey only after the
 			// function-entry guard has already passed. Re-check before save so a

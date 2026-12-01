@@ -24,6 +24,7 @@ import (
 	"github.com/higress-group/wasm-go/pkg/test"
 	"github.com/higress-group/wasm-go/pkg/wrapper"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // 测试配置：基本Redis配置
@@ -244,7 +245,10 @@ func TestStreamLastChunkToolCallsWithoutDelimiterSkipsHistory(t *testing.T) {
 	config := newStreamHistoryTestConfig(redisClient)
 
 	// 3. EOS residual sets ToolCallsContextKey after entry guard -> must not SET.
-	chunk := []byte(`data: {"choices":[{"delta":{"tool_calls":[{"id":"call_1","type":"function"}}]}}]}`)
+	// Fixture must be valid OpenAI SSE JSON (no extra closing brace).
+	payload := `{"choices":[{"delta":{"tool_calls":[{"id":"call_1","type":"function"}]}}]}`
+	require.True(t, gjson.Valid(payload), "tool_calls fixture must be valid JSON")
+	chunk := []byte("data: " + payload)
 	out := onHttpStreamResponseBody(ctx, config, chunk, true, fLog)
 	require.Equal(t, chunk, out)
 	require.Empty(t, redisClient.sets, "tool_calls residual must not persist chat history")
@@ -277,6 +281,55 @@ func TestStreamEmptyLastChunkUsesAccumulatedAnswer(t *testing.T) {
 	require.Equal(t, chunk, out)
 	require.Len(t, redisClient.sets, 1)
 	require.Contains(t, redisClient.sets[0].value, `"content":"Hello"`)
+}
+
+func TestStreamEmptyEOSFlushesPendingPartialResidual(t *testing.T) {
+	fLog := &fakeLog{}
+	ctx := newStreamHistoryTestContext("")
+	redisClient := &recordingRedisClient{}
+	config := newStreamHistoryTestConfig(redisClient)
+
+	// Non-last: complete Hello event + unterminated World residual.
+	first := []byte("data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" World\"}}]}")
+	out1 := onHttpStreamResponseBody(ctx, config, first, false, fLog)
+	require.Equal(t, first, out1)
+	require.Equal(t, "Hello", ctx.GetContext(AnswerContentContextKey))
+	partial, ok := ctx.GetContext(PartialMessageContextKey).([]byte)
+	require.True(t, ok)
+	require.Contains(t, string(partial), "World")
+	require.Empty(t, redisClient.sets)
+
+	// Empty EOS must flush the pending residual, then persist Hello World.
+	empty := []byte{}
+	out2 := onHttpStreamResponseBody(ctx, config, empty, true, fLog)
+	require.Equal(t, empty, out2)
+	require.Len(t, redisClient.sets, 1)
+	require.Contains(t, redisClient.sets[0].value, `"content":"Hello World"`)
+	require.Nil(t, ctx.GetContext(PartialMessageContextKey))
+}
+
+func TestStreamContentKeepsJSONEscapesInHistory(t *testing.T) {
+	fLog := &fakeLog{}
+	ctx := newStreamHistoryTestContext("")
+	redisClient := &recordingRedisClient{}
+	config := newStreamHistoryTestConfig(redisClient)
+
+	// TrimQuote(...Raw) keeps escapes; String() would decode them.
+	payload := `{"choices":[{"delta":{"content":"say \"hi\"\nnext"}}]}`
+	require.True(t, gjson.Valid(payload))
+	expected := TrimQuote(gjson.Get(payload, "choices.0.delta.content").Raw)
+	require.Equal(t, `say \"hi\"\nnext`, expected)
+
+	chunk := []byte("data: " + payload)
+	out := onHttpStreamResponseBody(ctx, config, chunk, true, fLog)
+	require.Equal(t, chunk, out)
+	require.Equal(t, expected, ctx.GetContext(AnswerContentContextKey))
+	require.Len(t, redisClient.sets, 1)
+
+	var chat []ChatHistory
+	require.NoError(t, json.Unmarshal([]byte(redisClient.sets[0].value), &chat))
+	require.Len(t, chat, 2)
+	require.Equal(t, expected, chat[1].Content)
 }
 func (c *fakeHttpContext) GetBoolContext(key string, defaultValue bool) bool { return defaultValue }
 func (c *fakeHttpContext) GetByteSliceContext(key string, d []byte) []byte   { return d }
