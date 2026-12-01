@@ -86,9 +86,12 @@ func processNonStreamLastChunk(ctx wrapper.HttpContext, c config.PluginConfig, c
 }
 
 func processStreamLastChunk(ctx wrapper.HttpContext, c config.PluginConfig, chunk []byte, log log.Log) (string, error) {
+	// End-of-stream does not guarantee a trailing "\n\n", and the final
+	// callback may be empty while PARTIAL_MESSAGE_CONTEXT_KEY still holds an
+	// unterminated residual from a prior callback. Flush that residual too.
+	var lastMessage []byte
+	partialMessageI := ctx.GetContext(PARTIAL_MESSAGE_CONTEXT_KEY)
 	if len(chunk) > 0 {
-		var lastMessage []byte
-		partialMessageI := ctx.GetContext(PARTIAL_MESSAGE_CONTEXT_KEY)
 		if partialMessageI != nil {
 			pm, ok := partialMessageI.([]byte)
 			if ok {
@@ -99,34 +102,38 @@ func processStreamLastChunk(ctx wrapper.HttpContext, c config.PluginConfig, chun
 		} else {
 			lastMessage = chunk
 		}
-		if !strings.HasSuffix(string(lastMessage), "\n\n") {
-			return "", fmt.Errorf("[processStreamLastChunk] invalid lastMessage:%s", lastMessage)
+	} else if partialMessageI != nil {
+		pm, ok := partialMessageI.([]byte)
+		if ok {
+			lastMessage = pm
 		}
-		lastMessage = lastMessage[:len(lastMessage)-2]
-		value, err := processSSEMessage(ctx, c, string(lastMessage), log)
+	}
+
+	var value string
+	if len(lastMessage) > 0 {
+		if strings.HasSuffix(string(lastMessage), "\n\n") {
+			lastMessage = lastMessage[:len(lastMessage)-2]
+		} else {
+			log.Warnf("[processStreamLastChunk] incomplete SSE delimiter on end-of-stream, flushing residual lastMessage:%s", lastMessage)
+		}
+		ctx.SetContext(PARTIAL_MESSAGE_CONTEXT_KEY, nil)
+		var err error
+		value, err = processSSEMessage(ctx, c, string(lastMessage), log)
 		if err != nil {
 			return "", fmt.Errorf("[processStreamLastChunk] processSSEMessage failed, error: %v", err)
 		}
-		// 兜底：[DONE] 或其它尾部 chunk 无 content 时，processSSEMessage 返回空，
-		// 此时从 ctx 取已累积的缓存内容，避免缓存写空。
-		if value == "" {
-			if tempContentI := ctx.GetContext(CACHE_CONTENT_CONTEXT_KEY); tempContentI != nil {
-				if s, ok := tempContentI.(string); ok {
-					value = s
-				}
+	}
+
+	// Fallback: [DONE]/empty EOS/other tails with no new content still use the
+	// already-accumulated cache content so we do not skip cacheResponse.
+	if value == "" {
+		if tempContentI := ctx.GetContext(CACHE_CONTENT_CONTEXT_KEY); tempContentI != nil {
+			if s, ok := tempContentI.(string); ok {
+				value = s
 			}
 		}
-		return value, nil
 	}
-	tempContentI := ctx.GetContext(CACHE_CONTENT_CONTEXT_KEY)
-	if tempContentI == nil {
-		return "", nil
-	}
-	s, ok := tempContentI.(string)
-	if !ok {
-		return "", nil
-	}
-	return s, nil
+	return value, nil
 }
 
 func processSSEMessage(ctx wrapper.HttpContext, c config.PluginConfig, sseMessage string, log log.Log) (string, error) {
