@@ -120,12 +120,14 @@ func processStreamLastChunk(ctx wrapper.HttpContext, c config.PluginConfig, chun
 		var err error
 		value, err = processSSEMessage(ctx, c, string(lastMessage), log)
 		if err != nil {
-			return "", fmt.Errorf("[processStreamLastChunk] processSSEMessage failed, error: %v", err)
+			// Residual bytes at EOS may be truncated mid-event. Prefer already
+			// accumulated cache content over aborting the whole write.
+			log.Warnf("[processStreamLastChunk] processSSEMessage failed, will fall back to accumulated content if any, error: %v", err)
 		}
 	}
 
-	// Fallback: [DONE]/empty EOS/other tails with no new content still use the
-	// already-accumulated cache content so we do not skip cacheResponse.
+	// Fallback: [DONE]/empty EOS/parse failure/other tails with no new content
+	// still use the already-accumulated cache content so we do not skip cacheResponse.
 	if value == "" {
 		if tempContentI := ctx.GetContext(CACHE_CONTENT_CONTEXT_KEY); tempContentI != nil {
 			if s, ok := tempContentI.(string); ok {

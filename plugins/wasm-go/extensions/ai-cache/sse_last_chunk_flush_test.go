@@ -7,7 +7,8 @@ import (
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/higress-group/wasm-go/pkg/test"
 	"github.com/stretchr/testify/require"
-	"github.com/tidwall/gjson")
+	"github.com/tidwall/gjson"
+)
 
 func startStreamingCacheMiss(t *testing.T, question string) test.TestHost {
 	t.Helper()
@@ -44,8 +45,8 @@ func requireFinalSetContains(t *testing.T, host test.TestHost, question, wantVal
 	host.CallOnRedisCall(0, test.CreateRedisRespString("OK"))
 }
 
-// TestStreamLastChunkWithoutDelimiterStillCaches covers the #5475-class gap in
-// ai-cache: a non-empty EOS chunk without trailing "\n\n" must still flush and SET.
+// TestStreamLastChunkWithoutDelimiterStillCaches covers #5478:
+// a non-empty EOS chunk without trailing "\n\n" must still flush and SET.
 func TestStreamLastChunkWithoutDelimiterStillCaches(t *testing.T) {
 	test.RunTest(t, func(t *testing.T) {
 		host := startStreamingCacheMiss(t, "hello")
@@ -76,6 +77,22 @@ func TestStreamEmptyEOSFlushesPendingPartialResidual(t *testing.T) {
 
 		require.Equal(t, types.ActionContinue, host.CallOnHttpStreamingResponseBody(nil, true))
 		requireFinalSetContains(t, host, "hello", "Hello World")
+	})
+}
+
+// TestStreamTruncatedResidualFallsBackToAccumulatedContent: a non-SSE
+// truncated last fragment must not wipe already-accumulated cache content.
+func TestStreamTruncatedResidualFallsBackToAccumulatedContent(t *testing.T) {
+	test.RunTest(t, func(t *testing.T) {
+		host := startStreamingCacheMiss(t, "hello")
+		defer host.Reset()
+
+		first := "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n"
+		require.Equal(t, types.ActionContinue, host.CallOnHttpStreamingResponseBody([]byte(first), false))
+
+		// Truncated mid-event fragment: no usable data: line for processSSEMessage.
+		require.Equal(t, types.ActionContinue, host.CallOnHttpStreamingResponseBody([]byte("World"), true))
+		requireFinalSetContains(t, host, "hello", "Hello")
 	})
 }
 
