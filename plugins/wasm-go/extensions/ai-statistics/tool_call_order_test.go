@@ -31,6 +31,7 @@ func TestToolCallOrder(t *testing.T) {
 		{"contiguous_reverse", []int{2, 1, 0}, []int{0, 1, 2}},
 		{"sparse", []int{10000000, 2, 0}, []int{0, 2, 10000000}},
 		{"mixed_negative", []int{2, -1, 0}, []int{0, 2}},
+		{"single_negative", []int{-1}, []int{}},
 		{"negative_only", []int{-1, -2}, []int{}},
 	}
 	if getToolCallsFromBuffer(nil) != nil {
