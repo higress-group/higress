@@ -90,7 +90,7 @@ tools:
       {{ . }}
 
 - name: synthesize_speech
-  description: "语音合成（TTS）单笔。文本转语音，同步返回现签音频下载链接（1 小时内有效，请及时转存）。限 1000 字符，更长文本请改用 submit_speech_task。speaker 音色代码先用 list_tts_voices 查询。计费约 2 元/万字符，失败不计费。"
+  description: "语音合成（TTS）单笔。文本转语音，同步返回现签音频下载链接（1 小时内有效，请及时转存）。限 1000 字符，更长文本请改用 submit_speech_task。speaker 音色代码先用 list_tts_voices 查询。计费约 2.5 元/万字符，失败不计费。"
   args:
   - name: text
     description: "待合成文本"
@@ -121,7 +121,7 @@ tools:
       {{ . }}
 
 - name: submit_speech_task
-  description: "长文本语音合成任务（≤20 万字，按 500 字切块合成拼接完整音频）。提交后返回 taskNo，用 get_speech_task 轮询。计费约 2 元/万字符，失败不计费。"
+  description: "长文本语音合成任务（≤20 万字，按 500 字切块合成拼接完整音频）。提交后返回 taskNo，用 get_speech_task 轮询。计费约 2.5 元/万字符，失败不计费。"
   args:
   - name: text
     description: "待合成文本（≤20 万字）"
