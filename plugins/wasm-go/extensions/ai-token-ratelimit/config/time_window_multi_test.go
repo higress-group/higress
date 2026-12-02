@@ -57,6 +57,43 @@ func TestParseAiTokenRateLimitConfig_RejectsMultipleTimeWindows(t *testing.T) {
 	}
 }
 
+// 完全没有配置时间窗口时，两处调用点各自返回原有的错误文案。
+// parseTimeWindow 对"一个都没配"返回空 key，由调用方给出各自的提示。
+func TestParseAiTokenRateLimitConfig_MissingTimeWindow(t *testing.T) {
+	tests := []struct {
+		name string
+		json string
+		want string
+	}{
+		{
+			name: "GlobalThreshold",
+			json: `{
+				"rule_name": "missing-window-global",
+				"global_threshold": {"rejected_code": 429}
+			}`,
+			want: "failed to parse global_threshold: one of 'token_per_second', 'token_per_minute', 'token_per_hour', or 'token_per_day' must be set for global_threshold",
+		},
+		{
+			name: "LimitKey",
+			json: `{
+				"rule_name": "missing-window-key",
+				"rule_items": [{
+					"limit_by_header": "x-user",
+					"limit_keys": [{"key": "alice"}]
+				}]
+			}`,
+			want: "failed to parse rule_item in rule_items: one of 'token_per_second', 'token_per_minute', 'token_per_hour', or 'token_per_day' must be set for key: alice",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var config AiTokenRateLimitConfig
+			assert.EqualError(t, ParseAiTokenRateLimitConfig(gjson.Parse(tt.json), &config), tt.want)
+		})
+	}
+}
+
 // 只配置一个时间窗口时必须稳定解析出该窗口，重复解析结果不变。
 func TestParseAiTokenRateLimitConfig_SingleTimeWindowIsStable(t *testing.T) {
 	tests := []struct {
