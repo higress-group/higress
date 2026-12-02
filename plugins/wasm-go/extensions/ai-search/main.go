@@ -640,20 +640,32 @@ func onStreamingResponseBody(ctx wrapper.HttpContext, config Config, chunk []byt
 	} else {
 		partialMessage = chunk
 	}
-	messages := strings.Split(string(partialMessage), "\n\n")
+	partialStr := string(partialMessage)
 	var newMessages []string
-	for i, msg := range messages {
-		if i < len(messages)-1 {
-			newMsg := processSSEMessage(ctx, msg, fmt.Sprintf(config.referenceFormat, references), config.referenceLocation == "tail")
+	var incompleteTail string
+	parts := strings.Split(partialStr,"\n\n")
+	if len(parts) > 1 {
+		for i :=0;i < len(parts)-1;i++ {
+			if parts[i] == "" {
+				continue
+			}
+			newMsg := processSSEMessage(ctx,parts[i],fmt.Sprintf(config.referenceFormat, references), config.referenceLocation == "tail")
 			if newMsg != "" {
 				newMessages = append(newMessages, newMsg)
 			}
+
 		}
-	}
-	if !strings.HasSuffix(string(partialMessage), "\n\n") {
-		ctx.SetContext(PARTIAL_MESSAGE_CONTEXT_KEY, []byte(messages[len(messages)-1]))
+		incompleteTail = parts[len(parts)-1]
 	} else {
-		ctx.SetContext(PARTIAL_MESSAGE_CONTEXT_KEY, nil)
+		incompleteTail = partialStr
+	}
+	if strings.HasSuffix(partialStr, "\n\n") {
+		incompleteTail = ""
+	}
+	if incompleteTail !="" {
+		ctx.SetContext(PARTIAL_MESSAGE_CONTEXT_KEY,[]byte(incompleteTail))
+	} else {
+		ctx.SetContext(PARTIAL_MESSAGE_CONTEXT_KEY,nil)
 	}
 	if len(newMessages) > 0 {
 		return []byte(fmt.Sprintf("%s\n\n", strings.Join(newMessages, "\n\n")))
