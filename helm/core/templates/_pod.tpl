@@ -149,7 +149,7 @@ template:
         - containerPort: 15090
           protocol: TCP
           name: http-envoy-prom
-        {{- if or .Values.global.local .Values.global.kind }}
+        {{- if or .Values.gateway.hostPorts (or .Values.global.local .Values.global.kind) }}
         - containerPort: {{ .Values.gateway.httpPort }}
           hostPort:  {{ .Values.gateway.httpPort }}
           name: http
