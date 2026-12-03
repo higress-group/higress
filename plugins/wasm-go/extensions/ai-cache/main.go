@@ -212,6 +212,14 @@ func onHttpResponseBody(ctx wrapper.HttpContext, c config.PluginConfig, chunk []
 		return chunk
 	}
 
+	// processStreamLastChunk may set TOOL_CALLS_CONTEXT_KEY only after the
+	// function-entry guard has already passed. Re-check before cache write so a
+	// trailing tool_calls residual without "\n\n" is not persisted as a normal
+	// assistant answer.
+	if ctx.GetContext(TOOL_CALLS_CONTEXT_KEY) != nil {
+		return chunk
+	}
+
 	cacheResponse(ctx, c, key.(string), value, log)
 	uploadEmbeddingAndAnswer(ctx, c, key.(string), value, log)
 	return chunk
