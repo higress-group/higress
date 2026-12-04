@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/alibaba/higress/plugins/wasm-go/extensions/ai-cache/cache"
@@ -10,6 +11,7 @@ import (
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/higress-group/wasm-go/pkg/test"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // 测试配置：基础Redis缓存配置
@@ -28,7 +30,7 @@ var basicRedisConfig = func() json.RawMessage {
 		"cacheValueFrom":         "choices.0.message.content",
 		"cacheStreamValueFrom":   "choices.0.delta.content",
 		"responseTemplate":       `{"id":"from-cache","choices":[{"index":0,"message":{"role":"assistant","content":"%s"},"finish_reason":"stop"}],"model":"from-cache","object":"chat.completion","usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`,
-		"streamResponseTemplate": `data:{"id":"from-cache","choices":[{"index":0,"delta":{"role":"assistant","content":"%s"},"finish_reason":"stop"}],"model":"from-cache","object":"chat.completion","usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}` + "\n\ndata:[DONE]\n\n",
+		"streamResponseTemplate": `data:{"id":"from-cache","choices":[{"index":0,"delta":{"role":"assistant","content":"%s"},"finish_reason":"stop"}],"model":"from-cache","object":"chat.completion.chunk","usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}` + "\n\ndata:[DONE]\n\n",
 	})
 	return data
 }()
@@ -69,7 +71,7 @@ var completeConfig = func() json.RawMessage {
 		"cacheStreamValueFrom":   "choices.0.delta.content",
 		"enableSemanticCache":    true,
 		"responseTemplate":       `{"id":"from-cache","choices":[{"index":0,"message":{"role":"assistant","content":"%s"},"finish_reason":"stop"}],"model":"from-cache","object":"chat.completion","usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`,
-		"streamResponseTemplate": `data:{"id":"from-cache","choices":[{"index":0,"delta":{"role":"assistant","content":"%s"},"finish_reason":"stop"}],"model":"from-cache","object":"chat.completion","usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}` + "\n\ndata:[DONE]\n\n",
+		"streamResponseTemplate": `data:{"id":"from-cache","choices":[{"index":0,"delta":{"role":"assistant","content":"%s"},"finish_reason":"stop"}],"model":"from-cache","object":"chat.completion.chunk","usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}` + "\n\ndata:[DONE]\n\n",
 	})
 	return data
 }()
@@ -1254,6 +1256,36 @@ data: [DONE]
 }
 
 // 测试外部服务调用的模拟
+func TestDefaultStreamingCacheHit(t *testing.T) {
+	test.RunTest(t, func(t *testing.T) {
+		host, status := test.NewTestHost(minimalConfig)
+		defer host.Reset()
+		require.Equal(t, types.OnPluginStartStatusOK, status)
+		host.CallOnHttpRequestHeaders([][2]string{
+			{":method", "POST"}, {":path", "/v1/chat/completions"}, {":authority", "example.com"},
+			{"content-type", "application/json"}, {"x-mse-consumer", "test-consumer"},
+		})
+		host.CallOnHttpRequestBody([]byte(`{"messages":[{"role":"user","content":"hello"}],"stream":true}`))
+		host.CallOnRedisCall(0, test.CreateRedisRespString("cached answer"))
+
+		response := host.GetLocalResponse()
+		require.NotNil(t, response)
+		require.Equal(t, uint32(200), response.StatusCode)
+		events := strings.Split(strings.TrimSpace(string(response.Data)), "\n\n")
+		require.Len(t, events, 2)
+		payload, ok := strings.CutPrefix(events[0], "data:")
+		require.True(t, ok)
+		require.True(t, gjson.Valid(payload))
+		chunk := gjson.Parse(payload)
+		require.Equal(t, "chat.completion.chunk", chunk.Get("object").String())
+		require.Equal(t, "cached answer", chunk.Get("choices.0.delta.content").String())
+		done, ok := strings.CutPrefix(events[1], "data:")
+		require.True(t, ok)
+		require.Equal(t, "[DONE]", strings.TrimSpace(done))
+		host.CompleteHttp()
+	})
+}
+
 func TestExternalServiceCalls(t *testing.T) {
 	test.RunTest(t, func(t *testing.T) {
 		// 测试完整的缓存命中流程

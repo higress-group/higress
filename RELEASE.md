@@ -50,13 +50,22 @@ disclosure is safe.
 
 ## 2. Prepare the release pull request
 
-For a release carrying managed Go/Rust plugin defaults, complete the code
+For a release carrying managed Go/Rust/default C++ plugin defaults, complete the code
 freeze, plugin snapshot/plugin-server, and Console release prerequisites below
 before creating the release pull request. Then create that pull request against
 `main`, keeping the version in `VERSION`, `helm/core/Chart.yaml`,
 `helm/higress/Chart.yaml`, dependency metadata, and release notes consistent.
 Update documentation, migration or deprecation guidance, and
 supported-version information when they change.
+
+The nine default C++ plugins (`basic-auth`, `bot-detect`, `custom-response`,
+`hmac-auth`, `jwt-auth`, `key-auth`, `key-rate-limit`, `oauth`, and
+`request-block`) use the same managed prepare → validate → promote → snapshot
+chain as Go/Rust. Later history comes from snapshot `history[]`. The first
+managed C++ 2.0.1 snapshot imported reviewed candidate identity and legacy
+history through hash-bound, read-only proofs. The `cpp-hotfix` dispatch and its
+fixed 2.0.1 base are retired. No later C++ version is claimed as proven by that
+first import.
 
 First freeze an exact main/code-freeze commit at the current `main` head and use it to
 prepare and merge the generated plugin snapshot PR. Promote that snapshot,
@@ -88,7 +97,7 @@ release notes accurately describe user-visible changes.
 After the release pull request is merged, the release manager creates the
 corresponding immutable `vMAJOR.MINOR.PATCH` or release-candidate tag from the
 reviewed commit. Published tags are not moved or reused. For releases carrying
-managed Go/Rust Wasm defaults, the manager must first complete the exact-commit
+managed Go/Rust/default C++ Wasm defaults, the manager must first complete the exact-commit
 readiness gate described in
 [`docs/developers/immutable-plugin-releases.md`](docs/developers/immutable-plugin-releases.md):
 the committed snapshot, promoted plugin digests, pinned plugin-server image,
