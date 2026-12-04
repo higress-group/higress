@@ -51,11 +51,33 @@ const (
 	MaxRuleItems = 10
 )
 
-var timeWindows = map[string]int64{
-	"token_per_second": Second,
-	"token_per_minute": SecondsPerMinute,
-	"token_per_hour":   SecondsPerHour,
-	"token_per_day":    SecondsPerDay,
+// timeWindows 以固定顺序声明时间窗口。遍历 map 的顺序是随机的，
+// 配置里同时出现多个窗口时会产生组间不一致的限流窗口，因此这里改用切片。
+var timeWindows = []struct {
+	key      string
+	duration int64
+}{
+	{"token_per_second", Second},
+	{"token_per_minute", SecondsPerMinute},
+	{"token_per_hour", SecondsPerHour},
+	{"token_per_day", SecondsPerDay},
+}
+
+// parseTimeWindow 从配置项中解析时间窗口。文档约定四个窗口"选填一项"，
+// 同时配置多个时返回错误，避免同一份配置在不同实例上静默命中不同窗口。
+// 未配置任何窗口时返回空 key，由调用方给出各自的错误提示。
+func parseTimeWindow(item gjson.Result) (key string, duration, count int64, err error) {
+	for _, window := range timeWindows {
+		value := item.Get(window.key)
+		if !value.Exists() {
+			continue
+		}
+		if key != "" {
+			return "", 0, 0, fmt.Errorf("only one of 'token_per_second', 'token_per_minute', 'token_per_hour', or 'token_per_day' can be set, got both '%s' and '%s'", key, window.key)
+		}
+		key, duration, count = window.key, window.duration, value.Int()
+	}
+	return key, duration, count, nil
 }
 
 type AiTokenRateLimitConfig struct {
@@ -234,20 +256,20 @@ func initLimitRule(json gjson.Result, config *AiTokenRateLimitConfig) error {
 }
 
 func parseGlobalThreshold(item gjson.Result) (*GlobalThreshold, error) {
-	for timeWindowKey, duration := range timeWindows {
-		q := item.Get(timeWindowKey)
-		if q.Exists() {
-			count := q.Int()
-			if count <= 0 {
-				return nil, fmt.Errorf("'%s' must be a positive integer, got %d", timeWindowKey, count)
-			}
-			return &GlobalThreshold{
-				Count:      count,
-				TimeWindow: duration,
-			}, nil
-		}
+	timeWindowKey, duration, count, err := parseTimeWindow(item)
+	if err != nil {
+		return nil, err
 	}
-	return nil, errors.New("one of 'token_per_second', 'token_per_minute', 'token_per_hour', or 'token_per_day' must be set for global_threshold")
+	if timeWindowKey == "" {
+		return nil, errors.New("one of 'token_per_second', 'token_per_minute', 'token_per_hour', or 'token_per_day' must be set for global_threshold")
+	}
+	if count <= 0 {
+		return nil, fmt.Errorf("'%s' must be a positive integer, got %d", timeWindowKey, count)
+	}
+	return &GlobalThreshold{
+		Count:      count,
+		TimeWindow: duration,
+	}, nil
 }
 
 func parseLimitRuleItem(item gjson.Result) (*LimitRuleItem, error) {
@@ -399,22 +421,22 @@ func exampleLimitKeyForType(limitType LimitRuleItemType) string {
 }
 
 func createConfigItemFromRate(item gjson.Result, itemType LimitConfigItemType, key string, ipNet *iptree.IPTree, regexp *re.Regexp) (*LimitConfigItem, error) {
-	for timeWindowKey, duration := range timeWindows {
-		q := item.Get(timeWindowKey)
-		if q.Exists() {
-			count := q.Int()
-			if count <= 0 {
-				return nil, fmt.Errorf("'%s' must be a positive integer for key '%s', got %d", timeWindowKey, key, count)
-			}
-			return &LimitConfigItem{
-				ConfigType: itemType,
-				Key:        key,
-				IpNet:      ipNet,
-				Regexp:     regexp,
-				Count:      count,
-				TimeWindow: duration,
-			}, nil
-		}
+	timeWindowKey, duration, count, err := parseTimeWindow(item)
+	if err != nil {
+		return nil, err
 	}
-	return nil, errors.New("one of 'token_per_second', 'token_per_minute', 'token_per_hour', or 'token_per_day' must be set for key: " + key)
+	if timeWindowKey == "" {
+		return nil, errors.New("one of 'token_per_second', 'token_per_minute', 'token_per_hour', or 'token_per_day' must be set for key: " + key)
+	}
+	if count <= 0 {
+		return nil, fmt.Errorf("'%s' must be a positive integer for key '%s', got %d", timeWindowKey, key, count)
+	}
+	return &LimitConfigItem{
+		ConfigType: itemType,
+		Key:        key,
+		IpNet:      ipNet,
+		Regexp:     regexp,
+		Count:      count,
+		TimeWindow: duration,
+	}, nil
 }
