@@ -68,6 +68,10 @@ Note:
 | Map map | Mapping source fromKey | Mapping target toKey | If the specified `fromKey:fromValue` exists, map its value fromValue to the value of toKey, resulting in `toKey:fromValue`, while retaining `fromKey:fromValue` (note: if toKey already exists, its value will be overwritten); otherwise, no operation. |
 | Deduplicate dedupe | Target key | Specified deduplication strategy strategy | `strategy` optional values include: <br>`RETAIN_UNIQUE`: Retain all unique values in order, e.g., `k1:[v1,v2,v3,v3,v2,v1]`, deduplication results in `k1:[v1,v2,v3]`. <br>`RETAIN_LAST`: Retain the last value, e.g., `k1:[v1,v2,v3]`, deduplication results in `k1:v3`. <br>`RETAIN_FIRST` (default): Retain the first value, e.g., `k1:[v1,v2,v3]`, deduplication results in `k1:v1`. <br>`SPLIT_AND_RETAIN_FIRST`: Split the value by comma and retain the first value, e.g., `k1:"v1,v2,v3"`, deduplication results in `k1:v1`. <br>`SPLIT_AND_RETAIN_LAST`: Split the value by comma and retain the last value, e.g., `k1:"v1,v2,v3"`, deduplication results in `k1:v3`. <br>(Note: When deduplication results in only one element v1, the key-value pair becomes `k1:v1`, not `k1:[v1]`.) |
 
+For JSON bodies, `RETAIN_UNIQUE` compares values by type and value. The number `1` and string `"1"` remain separate, as do `null` and the empty string. Numbers compare by exact value, so `1` equals `1.0` and `-0` equals `0`. Object member order is ignored, while array order matters. Values containing duplicate member names at any depth are compared by their original JSON fragments.
+
+For JSON bodies, `RETAIN_UNIQUE` preserves the original fragment of each first occurrence. `RETAIN_FIRST` and `RETAIN_LAST` also write back the original fragment of the selected value. For example, a selected `1.0` stays `1.0`, object member order is preserved, and large integers retain their exact values. All three strategies write a single selected `null` as JSON `null`.
+
 ## Configuration Example
 
 ### Implement Routing Based on Body Parameters
