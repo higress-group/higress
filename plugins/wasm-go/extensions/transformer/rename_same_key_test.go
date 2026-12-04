@@ -15,27 +15,97 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"net/url"
 	"testing"
 
+	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/higress-group/wasm-go/pkg/test"
 	"github.com/stretchr/testify/require"
 )
 
-func TestRenameSameKeyPreservesValue(t *testing.T) {
-	test.RunGoTest(t, func(t *testing.T) {
-		host, _ := test.NewTestHost(json.RawMessage(`{"reqRules":[{"operate":"remove","body":[{"key":"missing"}]}]}`))
+func TestRenameThroughPluginConfig(t *testing.T) {
+	config := json.RawMessage(`{
+		"reroute": false,
+		"reqRules": [{
+			"operate": "rename",
+			"headers": [
+				{"oldKey":"X-Client-Id","newKey":"x-client-id"},
+				{"oldKey":"X-Old","newKey":"X-Target"}
+			],
+			"querys": [
+				{"oldKey":"keep","newKey":"keep"},
+				{"oldKey":"Q","newKey":"q"},
+				{"oldKey":"old","newKey":"target"}
+			],
+			"body": [
+				{"oldKey":"label","newKey":"label"},
+				{"oldKey":"missing","newKey":"missing"},
+				{"oldKey":"old","newKey":"target"}
+			]
+		}],
+		"respRules": [{
+			"operate": "rename",
+			"headers": [{"oldKey":"X-Trace-Id","newKey":"x-trace-id"}],
+			"body": [
+				{"oldKey":"label","newKey":"label"},
+				{"oldKey":"missing","newKey":"missing"},
+				{"oldKey":"old","newKey":"target"}
+			]
+		}]
+	}`)
+
+	test.RunTest(t, func(t *testing.T) {
+		host, status := test.NewTestHost(config)
 		defer host.Reset()
-		input := []byte(`{"label":{"items":[9007199254740993]},"untouched":1}`)
-		got, err := (jsonHandler{kvtOps: []kvtOperation{{kvtOpType: RenameK, renameKvtGroup: []renameKvt{{oldKey: "label", newKey: "label"}}}}}).handle("example.com", "/", input, nil)
+		require.Equal(t, types.OnPluginStartStatusOK, status)
+		defer host.CompleteHttp()
+
+		require.Equal(t, types.HeaderStopIteration, host.CallOnHttpRequestHeaders([][2]string{
+			{":method", "POST"}, {":authority", "example.com"},
+			{":path", "/p?keep=yes&Q=case&old=1&target=keep"},
+			{"content-type", "application/json"}, {"X-Client-Id", "client-123"},
+			{"X-Old", "1"}, {"X-Target", "keep"},
+		}))
+		reqHeaders := headersToMap(host.GetRequestHeaders())
+		require.Equal(t, []string{"client-123"}, reqHeaders["x-client-id"])
+		require.Equal(t, []string{"keep", "1"}, reqHeaders["x-target"])
+		require.NotContains(t, reqHeaders, "x-old")
+		path, err := url.ParseRequestURI(reqHeaders[":path"][0])
 		require.NoError(t, err)
-		require.Equal(t, string(input), string(got))
-		for _, values := range [][]string{{"one"}, {"one", "two"}} {
-			kvs := map[string][]string{"x-client-id": values, "untouched": {"keep"}}
-			err := (kvHandler{kvtOps: []kvtOperation{{kvtOpType: RenameK, renameKvtGroup: []renameKvt{{oldKey: "x-client-id", newKey: "x-client-id"}}}}}).handle("example.com", "/", kvs, nil)
-			require.NoError(t, err)
-			require.Equal(t, values, kvs["x-client-id"])
-			require.Equal(t, []string{"keep"}, kvs["untouched"])
-		}
+		require.Equal(t, url.Values{"keep": {"yes"}, "q": {"case"}, "target": {"keep", "1"}}, path.Query())
+
+		input := []byte(`{"label":{"items":[9007199254740993]},"old":1,"target":2}`)
+		want := `{"label":{"items":[9007199254740993]},"target":1}`
+		require.Equal(t, types.ActionContinue, host.CallOnHttpRequestBody(input))
+		var body bytes.Buffer
+		require.NoError(t, json.Compact(&body, host.GetRequestBody()))
+		require.Equal(t, want, body.String())
+
+		require.Equal(t, types.ActionContinue, host.CallOnHttpResponseHeaders([][2]string{
+			{":status", "200"}, {"content-type", "application/json"}, {"X-Trace-Id", "trace-123"},
+		}))
+		require.Equal(t, []string{"trace-123"}, headersToMap(host.GetResponseHeaders())["x-trace-id"])
+		require.Equal(t, types.ActionContinue, host.CallOnHttpResponseBody(input))
+		body.Reset()
+		require.NoError(t, json.Compact(&body, host.GetResponseBody()))
+		require.Equal(t, want, body.String())
+	})
+
+	test.RunTest(t, func(t *testing.T) {
+		host, status := test.NewTestHost(config)
+		defer host.Reset()
+		require.Equal(t, types.OnPluginStartStatusOK, status)
+		defer host.CompleteHttp()
+
+		require.Equal(t, types.HeaderStopIteration, host.CallOnHttpRequestHeaders([][2]string{
+			{":method", "POST"}, {":authority", "example.com"}, {":path", "/p"},
+			{"content-type", "application/x-www-form-urlencoded"},
+		}))
+		require.Equal(t, types.ActionContinue, host.CallOnHttpRequestBody([]byte("label=stay&old=1&target=keep")))
+		got, err := url.ParseQuery(string(host.GetRequestBody()))
+		require.NoError(t, err)
+		require.Equal(t, url.Values{"label": {"stay"}, "target": {"keep", "1"}}, got)
 	})
 }
