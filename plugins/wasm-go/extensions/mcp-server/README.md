@@ -47,9 +47,27 @@ REST-to-MCP 路径参数安全升级：`position: path` 的参数现在只会在
 | `server.defaultDownstreamSecurity` | object | 选填 | - | 默认的客户端凭证提取配置，可被工具级 `security` 覆盖。支持 `id` 和 `passthrough`，不负责校验客户端身份。适用范围见“认证与安全”。 |
 | `server.defaultUpstreamSecurity` | object | 选填 | - | 默认的后端认证配置，可被工具级 `requestTemplate.security` 覆盖。`id` 引用认证方案；REST-to-MCP 还支持通过 `credential` 覆盖默认凭证。MCP 代理的固定凭证使用认证方案的 `defaultCredential`。 |
 | `server.version` | string | 选填 | `1.0.0` | 服务版本号，用于旧版 MCP 的初始化响应。此字段不用于选择 MCP 协议版本。 |
+| `server.instructions` | string | 选填 | - | REST-to-MCP 服务的使用说明，返回在 `initialize` 和 modern `server/discover` 的 `result.instructions` 中。未配置或为空字符串时省略。 |
 | `server.protocolStrategy` | string | 选填 | `legacy` | MCP 代理访问后端时使用的协议策略：`legacy`、`modern` 或 `auto`。仅适用于 `mcp-proxy`，详见“协议支持与后端连接”。 |
 | `server.passthroughInstructions` | boolean | 选填 | false | 仅在单个显式 `mcp-proxy`、`transport: http`、`protocolStrategy: modern` 配置下可设为 `true`。从上游成功 discover 结果中提取 instructions，详见下文。 |
 | `server.autoDetection.probeTimeoutMs` | integer | 选填 | `1000` | 自动识别后端协议时的探测超时，单位为毫秒，必须为正整数。仅在 `protocolStrategy: auto` 且 `transport: http` 时使用；实际探测超时不超过 `server.timeout`。 |
+
+### HTTP to MCP 自定义 instructions
+
+在现有 REST-to-MCP 配置的 `server` 下添加 `instructions`，保留原有的 `tools` 配置：
+
+```yaml
+server:
+  name: order-service
+  type: rest
+  instructions: |-
+    提供订单查询和退款工具。
+    申请退款前，请先查询订单状态并向用户确认。
+```
+
+客户端调用 `initialize` 或 modern `server/discover` 时，响应中的 `result.instructions` 会包含上述文本，与 `capabilities` 同级。该说明由网关本地返回，保留换行、首尾空白和 Unicode 字符。省略该配置或设置为 `""` 时，响应不包含 `instructions`；非字符串（包括 `null`）会导致配置错误。
+
+此字段仅支持 REST-to-MCP，配置到 MCP 代理、内置 Go 服务或 `toolSet` 时会导致配置错误。MCP 代理获取上游说明仍使用 `server.passthroughInstructions`，详见“上游 instructions”。
 
 ### 工具集配置
 
@@ -78,6 +96,10 @@ toolSet:
 ```
 
 组合后的工具名称为 `服务名称___工具名称`，例如 `weather-server___get_weather`。
+
+`toolSet` 规则可以放在来源服务规则之前或之后。同一配置加载完成后，`tools/list` 会包含所有已注册且被引用的工具，并继续应用 `allowTools` 过滤。未注册的来源或不存在的工具会被跳过；重新加载配置时，不会继承旧配置中已经删除的工具。
+
+对于 `mcp-proxy` 工具，在 `tools[].inputSchema` 中保存上游工具返回的完整 Schema，工具集即可发布嵌套属性、数组元素和引用定义。该字段是一个 `type: object` 的 JSON Schema。它与 `args` 同时配置时，工具集采用 `inputSchema`。省略 `inputSchema` 时，工具集从 `args` 生成 Schema。无必填参数时省略顶层 `required`。直接代理的 `tools/list` 读取上游工具描述。
 
 ### 允许的工具配置
 

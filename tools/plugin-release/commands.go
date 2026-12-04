@@ -133,11 +133,16 @@ func validateCatalog(root, path string) error {
 		}
 		seenImage[p.Image] = true
 		expectedPrefix := "plugins/wasm-" + p.Implementation + "/extensions/"
-		if p.Implementation != "go" && p.Implementation != "rust" {
-			return fmt.Errorf("%s: implementation must be go or rust", p.LogicalID)
+		if p.Implementation != "go" && p.Implementation != "rust" && p.Implementation != "cpp" {
+			return fmt.Errorf("%s: implementation must be go, rust, or cpp", p.LogicalID)
 		}
 		if !strings.HasPrefix(p.SourceDir, expectedPrefix) || strings.Contains(p.SourceDir, "/examples/") || strings.Contains(p.SourceDir, "/example/") {
 			return fmt.Errorf("%s: sourceDir %q is outside the official %s extension root", p.LogicalID, p.SourceDir, p.Implementation)
+		}
+		if p.Implementation == "cpp" {
+			if _, ok := managedCPPSources[p.LogicalID]; !ok {
+				return fmt.Errorf("%s: C++ catalog entries are restricted to the approved managed set", p.LogicalID)
+			}
 		}
 		if _, err := os.Stat(filepath.Join(root, p.SourceDir)); err != nil {
 			return fmt.Errorf("%s: sourceDir: %w", p.LogicalID, err)
@@ -285,7 +290,7 @@ func validateCatalog(root, path string) error {
 			}
 		}
 	}
-	return nil
+	return validateManagedCPPCatalog(root, c)
 }
 
 func validateConsoleMarketplaceBundle(root string, p Plugin, bundle ConsoleMarketplaceBundle) error {
@@ -415,6 +420,10 @@ func safeRepositoryPath(path string) bool {
 }
 
 func buildPlan(root, catalogPath, previousPath, baseRef, targetRef, gatewayVersion, overridesPath string) (Plan, error) {
+	return buildPlanWithImports(root, catalogPath, previousPath, baseRef, targetRef, gatewayVersion, overridesPath, "", "")
+}
+
+func buildPlanWithImports(root, catalogPath, previousPath, baseRef, targetRef, gatewayVersion, overridesPath, candidateImportPath, historyImportPath string) (Plan, error) {
 	if _, err := parseSemver(gatewayVersion); err != nil {
 		return Plan{}, fmt.Errorf("gateway version: %w", err)
 	}
@@ -598,6 +607,14 @@ func buildPlan(root, catalogPath, previousPath, baseRef, targetRef, gatewayVersi
 			return Plan{}, fmt.Errorf("override references unknown or release-ineligible plugin %q", id)
 		}
 	}
+	for id := range overrides {
+		if _, cpp := managedCPPSources[id]; cpp && candidateImportPath != "" {
+			return Plan{}, errors.New("first C++ import forbids version overrides")
+		}
+	}
+	if err := bindPlanImports(root, c, &plan, previous, candidateImportPath, historyImportPath); err != nil {
+		return Plan{}, err
+	}
 	plan.PlanID = "sha256:" + canonicalObjectHash(plan, true)
 	return plan, nil
 }
@@ -624,6 +641,10 @@ func applyPlan(root string, plan Plan) error {
 }
 
 func renderSnapshot(catalogPath, planPath, previousPath, evidencePath, bootstrapEvidencePath string) (Snapshot, error) {
+	return renderSnapshotAtRoot(".", catalogPath, planPath, previousPath, evidencePath, bootstrapEvidencePath)
+}
+
+func renderSnapshotAtRoot(root, catalogPath, planPath, previousPath, evidencePath, bootstrapEvidencePath string) (Snapshot, error) {
 	c, catalogData, err := loadCatalog(catalogPath)
 	if err != nil {
 		return Snapshot{}, err
@@ -719,17 +740,22 @@ func renderSnapshot(catalogPath, planPath, previousPath, evidencePath, bootstrap
 		}
 		eligible[p.LogicalID] = true
 		if planned, ok := planEntries[p.LogicalID]; ok {
+			artifactSource, err := effectiveArtifactSource(plan, planned)
+			if err != nil {
+				return Snapshot{}, err
+			}
 			e, ok := evidence.Plugins[p.LogicalID]
 			if !ok {
 				return Snapshot{}, fmt.Errorf("missing candidate evidence for %s", p.LogicalID)
 			}
-			if !digestPattern.MatchString(e.Digest) || e.SourceCommit != plan.SourceCommit || e.InputHash != planned.InputHash || !strings.HasSuffix(e.CandidateRef, "@"+e.Digest) {
+			if !digestPattern.MatchString(e.Digest) || e.SourceCommit != artifactSource || e.InputHash != planned.InputHash || !strings.HasSuffix(e.CandidateRef, "@"+e.Digest) {
 				return Snapshot{}, fmt.Errorf("candidate evidence for %s does not match plan provenance", p.LogicalID)
 			}
 			snapshot.Plugins = append(snapshot.Plugins, SnapshotEntry{LogicalID: p.LogicalID, Implementation: p.Implementation,
 				SourceDir: p.SourceDir, Image: p.Image, Version: planned.Version,
 				OCIRef: c.Registry + "/" + p.Image + ":" + planned.Version, Digest: e.Digest,
-				InputHash: planned.InputHash, SourceCommit: plan.SourceCommit, CandidateRef: e.CandidateRef,
+				InputHash: planned.InputHash, SourceCommit: artifactSource, CandidateRef: e.CandidateRef,
+				CandidateImport: planned.CandidateImport, WasmSHA256: e.WasmSHA256,
 				ProvenanceMode: "candidate", Backfill: planned.Backfill, Consumers: catalogConsumers(c, p)})
 			continue
 		}
@@ -760,6 +786,9 @@ func renderSnapshot(catalogPath, planPath, previousPath, evidencePath, bootstrap
 		if err := bindBootstrapEvidence(snapshot, bootstrapEvidence); err != nil {
 			return Snapshot{}, err
 		}
+	}
+	if err := renderManagedBindings(root, c, plan, previous, evidence, &snapshot); err != nil {
+		return Snapshot{}, err
 	}
 	return snapshot, nil
 }
@@ -838,6 +867,9 @@ func verifySnapshotBindings(root, catalogPath, snapshotPath, planPath, previousP
 		return fmt.Errorf("OCI source must be candidate or public, got %q", ociSource)
 	}
 	if err := validateSnapshotMigration(snapshot); err != nil {
+		return err
+	}
+	if err := validateSnapshotHistory(c, snapshot); err != nil {
 		return err
 	}
 	if expectedSource != "" {
@@ -953,6 +985,15 @@ func verifySnapshotBindings(root, catalogPath, snapshotPath, planPath, previousP
 			if err := verifyOCI(entry, provenance, snapshot.ProvenanceMode, ociSource); err != nil {
 				return fmt.Errorf("%s: %w", entry.LogicalID, err)
 			}
+			if entry.WasmSHA256 != "" {
+				ref := entry.OCIRef
+				if ociSource == "candidate" {
+					ref = entry.CandidateRef
+				}
+				if _, err := ociWasmHashResolver(root, entry, ref); err != nil {
+					return fmt.Errorf("%s: %w", entry.LogicalID, err)
+				}
+			}
 		}
 	}
 	for _, p := range c.Plugins {
@@ -966,7 +1007,10 @@ func verifySnapshotBindings(root, catalogPath, snapshotPath, planPath, previousP
 			return fmt.Errorf("release-eligible plugin %s is missing from snapshot", p.LogicalID)
 		}
 	}
-	return verifySnapshotProvenanceBindings(root, snapshot, planPath, previousPath, deferred)
+	if err := verifySnapshotProvenanceBindings(root, snapshot, planPath, previousPath, deferred); err != nil {
+		return err
+	}
+	return verifyManagedBindings(root, c, snapshot, planPath, previousPath, committed, resolve)
 }
 
 // verifySnapshotProvenanceBindings binds the snapshot to the exact plan and
@@ -1066,10 +1110,14 @@ func verifySnapshotProvenanceBindings(root string, snapshot Snapshot, planPath, 
 	if planEntries != nil || previousEntries != nil {
 		for _, entry := range snapshot.Plugins {
 			if planned, ok := planEntries[entry.LogicalID]; ok {
+				source, err := effectiveArtifactSource(Plan{SourceCommit: snapshot.SourceCommit}, planned)
+				if err != nil {
+					return err
+				}
 				if planned.LogicalID != entry.LogicalID || planned.Implementation != entry.Implementation ||
 					planned.SourceDir != entry.SourceDir || planned.Image != entry.Image || planned.Version != entry.Version ||
 					planned.InputHash != entry.InputHash || planned.Backfill != entry.Backfill ||
-					entry.SourceCommit != snapshot.SourceCommit {
+					entry.SourceCommit != source || !reflect.DeepEqual(entry.CandidateImport, planned.CandidateImport) {
 					return fmt.Errorf("%s snapshot entry differs from its plan entry", entry.LogicalID)
 				}
 				continue
@@ -1088,7 +1136,8 @@ func verifySnapshotProvenanceBindings(root string, snapshot Snapshot, planPath, 
 				if old.Version != entry.Version || old.OCIRef != entry.OCIRef || old.Digest != entry.Digest ||
 					old.InputHash != entry.InputHash || old.SourceCommit != entry.SourceCommit ||
 					old.CandidateRef != entry.CandidateRef || old.ProvenanceMode != entry.ProvenanceMode ||
-					old.Backfill != entry.Backfill || !reflect.DeepEqual(old.Migration, entry.Migration) {
+					old.Backfill != entry.Backfill || !reflect.DeepEqual(old.Migration, entry.Migration) || old.WasmSHA256 != entry.WasmSHA256 ||
+					!reflect.DeepEqual(old.CandidateImport, entry.CandidateImport) || !reflect.DeepEqual(old.History, entry.History) {
 					return fmt.Errorf("%s carried snapshot entry differs from the previous snapshot", entry.LogicalID)
 				}
 				continue
@@ -1366,11 +1415,13 @@ func commandPlan(args []string) error {
 	target := fs.String("target", "HEAD", "exact target Git ref")
 	gateway := fs.String("gateway-version", "", "target gateway version")
 	overrides := fs.String("overrides", "", "reviewed logicalId-to-version JSON")
+	candidateImport := fs.String("candidate-import", "", "hash-bound candidate import manifest below --root")
+	historyImport := fs.String("history-import", "", "hash-bound history import manifest below --root")
 	output := fs.String("output", "-", "plan output")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	plan, err := buildPlan(*root, *catalog, *previous, *base, *target, *gateway, *overrides)
+	plan, err := buildPlanWithImports(*root, *catalog, *previous, *base, *target, *gateway, *overrides, *candidateImport, *historyImport)
 	if err != nil {
 		return err
 	}
@@ -1583,7 +1634,7 @@ func commandApply(args []string) error {
 }
 
 func commandRender(args []string) error {
-	fs, _, catalog := parseCommon("render-snapshot", args)
+	fs, root, catalog := parseCommon("render-snapshot", args)
 	plan := fs.String("plan", "", "plan path")
 	previous := fs.String("previous", "", "previous snapshot")
 	evidence := fs.String("candidate-evidence", "", "candidate evidence path")
@@ -1596,7 +1647,7 @@ func commandRender(args []string) error {
 	if *plan == "" || *evidence == "" {
 		return errors.New("--plan and --candidate-evidence are required")
 	}
-	snapshot, err := renderSnapshot(*catalog, *plan, *previous, *evidence, *bootstrapEvidence)
+	snapshot, err := renderSnapshotAtRoot(*root, *catalog, *plan, *previous, *evidence, *bootstrapEvidence)
 	if err != nil {
 		return err
 	}

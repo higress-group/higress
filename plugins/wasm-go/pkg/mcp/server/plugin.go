@@ -350,13 +350,14 @@ type ConfigOptions struct {
 }
 
 type McpServerConfig struct {
-	serverName     string // Store the server name directly
-	serverVersion  string
-	server         Server // Can be a single server or a composed server
-	methodHandlers utils.MethodHandlers
-	toolSet        *ToolSetConfig // Parsed toolset configuration
-	isComposed     bool
-	directTools    directToolSnapshot
+	serverName         string // Store the server name directly
+	serverVersion      string
+	serverInstructions string
+	server             Server // Can be a single server or a composed server
+	methodHandlers     utils.MethodHandlers
+	toolSet            *ToolSetConfig // Parsed toolset configuration
+	isComposed         bool
+	directTools        directToolSnapshot
 }
 
 // GetServerName returns the server name for external access
@@ -372,6 +373,18 @@ func (c *McpServerConfig) GetServerVersion() string {
 // GetIsComposed returns whether this is a composed server for external access
 func (c *McpServerConfig) GetIsComposed() bool {
 	return c.isComposed
+}
+
+// buildToolList 为已成功解析的配置生成独立的响应描述，并应用已求交集的工具白名单。
+// 组合服务必须在规则全部加载后的请求阶段读取其绑定的本代 registry，避免冻结尚未注册的来源；
+// 普通服务继续使用解析时的冻结快照，不重新调用来源工具的描述 getter。返回值允许调用方修改，
+// 空集合返回空切片；组合快照只保存在当前调用中，不写回配置或跨配置代共享。
+func (c *McpServerConfig) buildToolList(effectiveAllowTools *map[string]struct{}) []map[string]any {
+	if c.isComposed {
+		// 使用配置持有的 ComposedMCPServer，而不是重载后可能替换的全局 registry。
+		return captureDirectToolSnapshot(c.server).buildToolList(effectiveAllowTools)
+	}
+	return c.directTools.buildToolList(effectiveAllowTools)
 }
 
 func normalizeServerVersion(version string) string {
@@ -437,12 +450,19 @@ func computeEffectiveAllowToolsFromHeader(configAllowTools *map[string]struct{},
 	}
 }
 
-// parseConfigCore contains the core config parsing logic with dependency injection
+// parseConfigCore 校验单条服务/工具集配置并安装协议处理器；opts 提供本配置代的依赖与 registry。
+// 成功后普通服务发布冻结描述，组合服务保留本代 registry 引用并在请求阶段生成列表；
+// 无效配置返回错误，不将代理工具部分发布。调用方在全部规则解析成功后再接收新配置请求。
 func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *ConfigOptions) error {
 	toolSetJson := configJson.Get("toolSet")
 	serverJson := configJson.Get("server")                        // This is for single server or REST server definition
 	pluginServerConfigJson := configJson.Get("server.config").Raw // Config for the plugin instance itself, if any.
 	config.serverVersion = DefaultServerVersion
+	config.serverInstructions = ""
+	instructionsJson := serverJson.Get("instructions")
+	if instructionsJson.Exists() && instructionsJson.Type != gjson.String {
+		return errors.New("server.instructions must be a string")
+	}
 
 	if value := serverJson.Get("passthroughInstructions"); value.Exists() {
 		if value.Type != gjson.True && value.Type != gjson.False {
@@ -511,8 +531,6 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 					if err := proxyServer.AddProxyTool(proxyTool); err != nil {
 						return fmt.Errorf("failed to add proxy tool %s: %v", proxyTool.Name, err)
 					}
-					// Register tool to registry
-					opts.ToolRegistry.RegisterTool(config.serverName, proxyTool.Name, proxyServer.GetMCPTools()[proxyTool.Name])
 				}
 			}
 			// Set the proxy server regardless of whether tools are configured
@@ -591,18 +609,27 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 		return errors.New("either 'server' or 'toolSet' field must be present in the configuration")
 	}
 
-	// Proxy descriptors remain upstream-owned. Both direct profiles publish the
-	// same isolated JSON descriptor generation without schema admission gates.
-	if config.server != nil {
-		if _, isProxy := config.server.(*McpProxyServer); !isProxy && config.directTools.ordered == nil {
+	if instructionsJson.Exists() {
+		if _, isRest := config.server.(*RestMCPServer); !isRest {
+			return errors.New("server.instructions requires a REST-to-MCP server")
+		}
+		config.serverInstructions = instructionsJson.String()
+	}
+
+	if proxyServer, isProxy := config.server.(*McpProxyServer); isProxy {
+		// Publish local descriptors for tool sets only after the server config parses.
+		for name, tool := range proxyServer.GetMCPTools() {
+			opts.ToolRegistry.RegisterTool(config.serverName, name, tool)
+		}
+	} else if config.server != nil && !config.isComposed {
+		// 组合规则之后仍可能加载来源，不能在此阶段捕获不完整的组合描述。
+		if config.directTools.ordered == nil {
 			config.directTools = captureDirectToolSnapshot(config.server)
 		}
-		if _, isProxy := config.server.(*McpProxyServer); !isProxy && !config.isComposed {
-			// Publish direct tools to the shared registry only after the complete
-			// generation snapshot has captured each tool descriptor.
-			for _, entry := range config.directTools.ordered {
-				opts.ToolRegistry.registerCapturedTool(config.serverName, entry)
-			}
+		// Publish direct tools to the shared registry only after the complete
+		// generation snapshot has captured each tool descriptor.
+		for _, entry := range config.directTools.ordered {
+			opts.ToolRegistry.registerCapturedTool(config.serverName, entry)
 		}
 	}
 
@@ -625,6 +652,7 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 	// Use config.serverName which is now reliably set
 	currentServerNameForHandlers := config.serverName
 	currentServerVersionForHandlers := config.serverVersion
+	currentServerInstructionsForHandlers := config.serverInstructions
 
 	config.methodHandlers["ping"] = func(ctx wrapper.HttpContext, id utils.JsonRpcID, params gjson.Result) error {
 		utils.OnMCPResponseSuccess(ctx, map[string]any{}, fmt.Sprintf("mcp:%s:ping", currentServerNameForHandlers))
@@ -657,7 +685,7 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 				requestedVersion, negotiatedVersion)
 		}
 
-		utils.OnMCPResponseSuccess(ctx, map[string]any{
+		result := map[string]any{
 			"protocolVersion": negotiatedVersion,
 			"capabilities": map[string]any{
 				"tools": map[string]any{},
@@ -666,7 +694,11 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 				"name":    currentServerNameForHandlers, // Use the actual server name (single or composed)
 				"version": currentServerVersionForHandlers,
 			},
-		}, fmt.Sprintf("mcp:%s:initialize", currentServerNameForHandlers))
+		}
+		if currentServerInstructionsForHandlers != "" {
+			result["instructions"] = currentServerInstructionsForHandlers
+		}
+		utils.OnMCPResponseSuccess(ctx, result, fmt.Sprintf("mcp:%s:initialize", currentServerNameForHandlers))
 		return nil
 	}
 	config.methodHandlers["server/discover"] = func(ctx wrapper.HttpContext, id utils.JsonRpcID, params gjson.Result) error {
@@ -678,6 +710,9 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 		toolsAvailable := !config.isComposed && modernMethodPolicy(*config, "tools/list").Available &&
 			modernMethodPolicy(*config, "tools/call").Available
 		result := ShapeResult(request, currentServerNameForHandlers, DiscoveryResult(toolsAvailable))
+		if currentServerInstructionsForHandlers != "" {
+			result["instructions"] = currentServerInstructionsForHandlers
+		}
 		if proxyServer, ok := config.server.(*McpProxyServer); ok && proxyServer.passthroughInstructions {
 			return proxyServer.forwardDiscovery(ctx, result)
 		}
@@ -701,7 +736,7 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 			// Compute effective allowTools using helper function
 			effectiveAllowTools := computeEffectiveAllowTools(allowTools)
 			request, _ := ModernRequestContext(ctx)
-			tools := config.directTools.buildToolList(effectiveAllowTools)
+			tools := config.buildToolList(effectiveAllowTools)
 			semantic := protocol.SemanticResult{
 				Value: map[string]any{
 					"tools": tools,
