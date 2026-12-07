@@ -243,8 +243,8 @@ template:
           - name: tmp
             mountPath: /tmp
       {{- end }}
-    {{- if .Values.gateway.hostNetwork }}
     hostNetwork: {{ .Values.gateway.hostNetwork }}
+    {{- if .Values.gateway.hostNetwork }}
     dnsPolicy: ClusterFirstWithHostNet
     {{- end }}
     {{- with .Values.gateway.nodeSelector }}
