@@ -32,6 +32,7 @@ func TestRenameThroughPluginConfig(t *testing.T) {
 			"operate": "rename",
 			"headers": [
 				{"oldKey":"X-Client-Id","newKey":"x-client-id"},
+				{"oldKey":"X-Multi","newKey":"x-multi"},
 				{"oldKey":"X-Old","newKey":"X-Target"}
 			],
 			"querys": [
@@ -66,9 +67,11 @@ func TestRenameThroughPluginConfig(t *testing.T) {
 			{":method", "POST"}, {":authority", "example.com"},
 			{":path", "/p?keep=yes&Q=case&old=1&target=keep"},
 			{"content-type", "application/json"}, {"X-Client-Id", "client-123"},
+			{"X-Multi", "one"}, {"X-Multi", "two"},
 			{"X-Old", "1"}, {"X-Target", "keep"},
 		}))
 		reqHeaders := headersToMap(host.GetRequestHeaders())
+		require.Equal(t, []string{"one", "two"}, reqHeaders["x-multi"])
 		require.Equal(t, []string{"client-123"}, reqHeaders["x-client-id"])
 		require.Equal(t, []string{"keep", "1"}, reqHeaders["x-target"])
 		require.NotContains(t, reqHeaders, "x-old")
@@ -108,4 +111,19 @@ func TestRenameThroughPluginConfig(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, url.Values{"label": {"stay"}, "target": {"keep", "1"}}, got)
 	})
+}
+
+func TestJSONRenameSamePathPreservesBytes(t *testing.T) {
+	handler := jsonHandler{kvtOps: []kvtOperation{{
+		kvtOpType:      RenameK,
+		renameKvtGroup: []renameKvt{{oldKey: "label", newKey: "label"}},
+	}}}
+	const input = `{
+  "label" : { "items": [9007199254740993], "text": "\u0061" },
+  "untouched" : 1
+}
+`
+	got, err := handler.handle("example.com", "/p", []byte(input), nil)
+	require.NoError(t, err)
+	require.Equal(t, input, string(got))
 }
