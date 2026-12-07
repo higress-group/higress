@@ -58,6 +58,11 @@ Note:
 * `host_pattern` and `path_pattern` support [RE2 syntax](https://pkg.go.dev/regexp/syntax), valid only for `replace`, `add`, `append` operations. In a transformation rule, only one of the two can be optionally filled. If both are filled, then `host_pattern` takes effect while `path_pattern` becomes ineffective.
 
 ## Transformation Operation Types
+
+In JSON bodies, `rename` and `map` from a JSON body keep the source value's original JSON fragment. `append` preserves existing array elements or places a previous non-array value first in the new array. Preserved values keep their number literals, object member order, and string escape spellings. The surrounding JSON whitespace can be reformatted. These output changes matter when comparing or signing the body by bytes.
+
+Configured values for `add`, `replace`, and `append` still use the `value_type` conversion. A configured `number` or a number inside a configured `object` can be rounded as a floating-point number. For example, a new configured value of `9007199254740993` can be written as `9007199254740992`.
+
 | Operation Type | Key Field Meaning | Value Field Meaning | Description |
 | :----: | :----: | :----: | ------------------------------------------------------------ |
 | Remove remove | Target key | Not required | If the specified `key` exists, delete it; otherwise, no operation |
@@ -67,10 +72,6 @@ Note:
 | Append append | Target key | Appending value appendValue | If the specified `key:value` exists, append appendValue to get `key:[value..., appendValue]`; otherwise, it is equivalent to performing add operation, resulting in `key:appendValue`. |
 | Map map | Mapping source fromKey | Mapping target toKey | If the specified `fromKey:fromValue` exists, map its value fromValue to the value of toKey, resulting in `toKey:fromValue`, while retaining `fromKey:fromValue` (note: if toKey already exists, its value will be overwritten); otherwise, no operation. |
 | Deduplicate dedupe | Target key | Specified deduplication strategy strategy | `strategy` optional values include: <br>`RETAIN_UNIQUE`: Retain all unique values in order, e.g., `k1:[v1,v2,v3,v3,v2,v1]`, deduplication results in `k1:[v1,v2,v3]`. <br>`RETAIN_LAST`: Retain the last value, e.g., `k1:[v1,v2,v3]`, deduplication results in `k1:v3`. <br>`RETAIN_FIRST` (default): Retain the first value, e.g., `k1:[v1,v2,v3]`, deduplication results in `k1:v1`. <br>`SPLIT_AND_RETAIN_FIRST`: Split the value by comma and retain the first value, e.g., `k1:"v1,v2,v3"`, deduplication results in `k1:v1`. <br>`SPLIT_AND_RETAIN_LAST`: Split the value by comma and retain the last value, e.g., `k1:"v1,v2,v3"`, deduplication results in `k1:v3`. <br>(Note: When deduplication results in only one element v1, the key-value pair becomes `k1:v1`, not `k1:[v1]`.) |
-
-In JSON bodies, `rename` and `map` from a JSON body keep the source value's original JSON fragment. `append` preserves existing array elements or places a previous non-array value first in the new array. Preserved values keep their number literals, object member order, and string escape spellings. The surrounding JSON whitespace can be reformatted. These output changes matter when comparing or signing the body by bytes.
-
-Configured values for `add`, `replace`, and `append` still use the `value_type` conversion. A configured `number` or a number inside a configured `object` can be rounded as a floating-point number. For example, a new configured value of `9007199254740993` can be written as `9007199254740992`.
 
 ## Configuration Example
 
