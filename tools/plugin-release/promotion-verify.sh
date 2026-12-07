@@ -15,20 +15,21 @@
 build_promotion_verify_args() {
     local release_id plan previous previous_path
     release_id=$(jq -er .gatewayVersion "$SNAPSHOT_PATH")
-    if [ "${RELEASE_MODE:-standard}" = cpp-hotfix ]; then
-        test "$SNAPSHOT_PATH" = plugins/release/snapshots/cpp-hotfix-2.0.1.json
-        release_id=cpp-hotfix-2.0.1
-    fi
     plan="plugins/release/plans/$release_id.json"
     test -f "$plan"
     args=(verify-snapshot --root ../.. --catalog ../../plugins/release/catalog.json --snapshot "../../$SNAPSHOT_PATH" --plan "../../$plan" --committed-source "$SOURCE_COMMIT" --resolve --oci-source candidate)
-    if [ "${RELEASE_MODE:-standard}" = cpp-hotfix ]; then
-        args+=(--mode=cpp-hotfix)
-    elif [ -z "$(jq -r '.bootstrapEvidence.path // empty' "$SNAPSHOT_PATH")" ]; then
+    if [ -z "$(jq -r '.bootstrapEvidence.path // empty' "$SNAPSHOT_PATH")" ]; then
         previous=$(jq -r '.previousRelease // empty' "$SNAPSHOT_PATH")
         [[ "$previous" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
         previous_path="plugins/release/snapshots/$previous.json"
         test -f "$previous_path"
         args+=(--previous "../../$previous_path")
+    elif jq -e 'any(.plugins[]; .wasmSha256 != null or .candidateImport != null or .history != null) or .historyImport != null' "$SNAPSHOT_PATH" >/dev/null; then
+        local artifact_freeze marker
+        artifact_freeze=$(jq -er .sourceCommit "$SNAPSHOT_PATH")
+        marker=$(jq -er .bootstrapEvidence.path "$SNAPSHOT_PATH")
+        previous=$(jq -er .previousRelease "$SNAPSHOT_PATH")
+        (cd tools/plugin-release && go run . bootstrap-snapshot --root ../.. --catalog ../../plugins/release/catalog.json --gateway-version "$previous" --source "$artifact_freeze" --existing-evidence "../../$marker" --output /tmp/promotion-bootstrap-previous.json)
+        args+=(--previous /tmp/promotion-bootstrap-previous.json)
     fi
 }
