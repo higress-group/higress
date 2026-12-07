@@ -15,6 +15,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 
 	"regexp"
@@ -1143,28 +1144,22 @@ func (h jsonHandler) handle(host, path string, oriData []byte, mapSourceData map
 					continue
 				}
 
-				// oldValue exists
+				// Encode only the configured value. Re-encoding the old value
+				// would round numbers and change the original JSON tokens.
+				encoded, err := json.Marshal(convertedAppendValue)
+				if err != nil {
+					return nil, errors.Wrap(err, errAppend.Error())
+				}
+				var appended []byte
 				if oldValue.IsArray() {
-					if len(oldValue.Array()) == 0 {
-						if data, err = sjson.SetBytes(data, key, []interface{}{convertedAppendValue}); err != nil { // key: [appendValue]
-							return nil, errors.Wrap(err, errAppend.Error())
-						}
-						continue
-					}
-
-					// len(oldValue.Array()) != 0
-					oldValues := make([]interface{}, 0, len(oldValue.Array())+1)
-					for _, val := range oldValue.Array() {
-						oldValues = append(oldValues, val.Value())
-					}
-					if data, err = sjson.SetBytes(data, key, append(oldValues, convertedAppendValue)); err != nil { // key: [oldValue..., appendValue]
+					appended, err = sjson.SetRawBytes([]byte(oldValue.Raw), "-1", encoded)
+					if err != nil {
 						return nil, errors.Wrap(err, errAppend.Error())
 					}
-					continue
+				} else {
+					appended = []byte("[" + oldValue.Raw + "," + string(encoded) + "]")
 				}
-
-				// oldValue is not array
-				if data, err = sjson.SetBytes(data, key, []interface{}{oldValue.Value(), convertedAppendValue}); err != nil { // key: [oldValue, appendValue]
+				if data, err = sjson.SetRawBytes(data, key, appended); err != nil {
 					return nil, errors.Wrap(err, errAppend.Error())
 				}
 			}
