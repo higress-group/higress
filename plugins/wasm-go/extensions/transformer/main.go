@@ -1159,6 +1159,9 @@ func (h jsonHandler) handle(host, path string, oriData []byte, mapSourceData map
 				} else {
 					appended = []byte("[" + oldValue.Raw + "," + string(encoded) + "]")
 				}
+				if !json.Valid(appended) {
+					return nil, errors.Wrap(errors.New("invalid JSON fragment"), errAppend.Error())
+				}
 				if data, err = sjson.SetRawBytes(data, key, appended); err != nil {
 					return nil, errors.Wrap(err, errAppend.Error())
 				}
