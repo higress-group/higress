@@ -216,3 +216,7 @@ x-higress-llm-model: qwen-vl-max
 - 支持标准 Go 正则语法
 - 推荐使用 `(?i)` 标志实现大小写不敏感匹配
 - 使用 `|` 可以匹配多个关键词
+
+自动选出目标后，先向 modelToHeader（未配置时为 x-higress-llm-model）写完整目标，再按 addProviderHeader 写供应商，最后按 keepOriginalModelName 写 body。同名头按此顺序覆盖，最终保留供应商值。供应商取首个斜线前的部分，剩余模型名保留后续斜线。无目标时沿用当前头和 body。
+
+已有自动模式配置升级后会开始写入供应商头，keepOriginalModelName 为 false 时 body 去掉供应商前缀。更新采用与直接指定模型相同的尽力处理：头更新失败继续处理，body JSON 构造失败记录错误并放行，宿主 body 替换失败也放行。先前成功的头更新不回滚。
