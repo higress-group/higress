@@ -628,3 +628,5 @@ attributes:
     value: x-mse-consumer
     apply_to_log: true
 ```
+
+Claude 流式工具参数按内容块 index 组装。完整且有效的 input_json_delta 对象优先，无有效分片时使用初始 input。分片不完整或不是对象时回退初始对象，初始对象缺失则省略 arguments。这项异常流取舍下，初始 input 为 {} 时，单看 arguments 无法区分无参数工具与分片不完整。

@@ -394,3 +394,5 @@ attributes:
     value: x-mse-consumer
     apply_to_log: true
 ```
+
+Claude streaming tool arguments are assembled per content-block index. A complete valid input_json_delta object takes precedence. Otherwise, the initial input object is used, or arguments are omitted when no initial object exists. With an initial {}, the logged arguments alone cannot distinguish a no-argument tool from incomplete fragments.
