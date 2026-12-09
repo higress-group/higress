@@ -147,3 +147,5 @@ body_schema:
 rejected_code: 403
 rejected_msg: "Request rejected"
 ```
+
+Number normalization uses a fast path for a bounded subset of decimal integer coefficients with negative exponents that round to zero. It follows the Go 1.24.4 math/big exponent acceptance boundary and preserves acceptance, rejection, and negative zero. Other forms use the existing normalization path.
