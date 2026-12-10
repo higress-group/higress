@@ -25,13 +25,17 @@ import (
 )
 
 type jsonDedupeKey struct {
-	kind       gjson.Type
+	kind gjson.Type
+	// Keep normalized keys separate from raw fallback text, which can match
+	// Go string escapes or the trailing commas used in composite keys.
 	normalized bool
 	text       string
 }
 
 func jsonDedupeComparisonKey(value gjson.Result) jsonDedupeKey {
 	var normalized strings.Builder
+	// The body is validated at entry. Check individual fragments defensively:
+	// malformed numbers must use raw keys to avoid matching valid numbers.
 	if json.Valid([]byte(value.Raw)) && writeJSONDedupeKey(&normalized, value) {
 		return jsonDedupeKey{kind: value.Type, normalized: true, text: normalized.String()}
 	}
@@ -45,11 +49,11 @@ func writeJSONDedupeKey(out *strings.Builder, value gjson.Result) bool {
 	case gjson.JSON:
 		if value.IsArray() {
 			out.WriteByte('[')
-			if !writeJSONDedupeArray(out, value) {
+			if !writeJSONDedupeKeyForArray(out, value) {
 				return false
 			}
 			out.WriteByte(']')
-		} else if !writeJSONDedupeObject(out, value) {
+		} else if !writeJSONDedupeKeyForObject(out, value) {
 			return false
 		}
 	case gjson.String:
@@ -63,7 +67,9 @@ func writeJSONDedupeKey(out *strings.Builder, value gjson.Result) bool {
 	return true
 }
 
-func writeJSONDedupeArray(out *strings.Builder, value gjson.Result) bool {
+// writeJSONDedupeKeyForArray returns false if a nested object has duplicate
+// member names, so the caller can fall back to comparing the original fragment.
+func writeJSONDedupeKeyForArray(out *strings.Builder, value gjson.Result) bool {
 	valid := true
 	value.ForEach(func(_, element gjson.Result) bool {
 		valid = writeJSONDedupeKey(out, element)
@@ -73,7 +79,9 @@ func writeJSONDedupeArray(out *strings.Builder, value gjson.Result) bool {
 	return valid
 }
 
-func writeJSONDedupeObject(out *strings.Builder, value gjson.Result) bool {
+// writeJSONDedupeKeyForObject returns false for duplicate member names at any
+// depth, so the caller can fall back to comparing the original fragment.
+func writeJSONDedupeKeyForObject(out *strings.Builder, value gjson.Result) bool {
 	members := make(map[string]gjson.Result)
 	var names []string
 	duplicate := false
@@ -91,6 +99,7 @@ func writeJSONDedupeObject(out *strings.Builder, value gjson.Result) bool {
 		return false
 	}
 
+	// Sort only the comparison key. Writeback preserves the source member order.
 	slices.Sort(names)
 	out.WriteByte('{')
 	for _, name := range names {
@@ -108,6 +117,7 @@ func writeJSONDedupeObject(out *strings.Builder, value gjson.Result) bool {
 // normalizeJSONDedupeNumber receives a validated JSON number. Nonzero values
 // have a signed coefficient with no leading or trailing zeros and an exact
 // decimal exponent. Two numbers share a key exactly when their values match.
+// The result is only a comparison key. Writeback uses the original fragment.
 func normalizeJSONDedupeNumber(raw string) string {
 	sign := ""
 	if raw[0] == '-' {
