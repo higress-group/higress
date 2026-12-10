@@ -925,6 +925,9 @@ func (h kvHandler) handle(host, path string, kvs map[string][]string, mapSourceD
 			// rename: 若指定 oldKey 不存在则无操作；否则将 oldKey 的值追加给 newKey，并删除 oldKey:value
 			for _, rename := range kvtOp.renameKvtGroup {
 				oldKey, newKey := rename.oldKey, rename.newKey
+				if oldKey == newKey {
+					continue
+				}
 				if ovs, ok := kvs[oldKey]; ok {
 					kvs[newKey] = append(kvs[newKey], ovs...)
 					delete(kvs, oldKey)
@@ -1068,6 +1071,9 @@ func (h jsonHandler) handle(host, path string, oriData []byte, mapSourceData map
 			// rename: 若指定 oldKey 不存在则无操作；否则将 oldKey 的值追加给 newKey，并删除 oldKey:value
 			for _, rename := range kvtOp.renameKvtGroup {
 				oldKey, newKey := rename.oldKey, rename.newKey
+				if oldKey == newKey {
+					continue
+				}
 				value := gjson.GetBytes(data, oldKey)
 				if !value.Exists() {
 					continue
@@ -1212,49 +1218,33 @@ func (h jsonHandler) handle(host, path string, oriData []byte, mapSourceData map
 					continue
 				}
 
-				var dedupedVal interface{}
+				var raw string
 				switch strings.ToUpper(strategy) {
 				case "RETAIN_UNIQUE":
-					uniSet, uniques := make(map[string]struct{}), make([]interface{}, 0)
-					for _, v := range values {
-						vstr := v.String()
-						if _, ok := uniSet[vstr]; !ok {
-							uniSet[vstr] = struct{}{}
-							uniques = append(uniques, v.Value())
-						}
-					}
-					if len(uniques) == 1 {
-						dedupedVal = uniques[0] // key: uniques[0]
-					} else if len(uniques) > 1 {
-						dedupedVal = uniques // key: [uniques...]
-					}
-
+					raw = retainUniqueJSON(values)
 				case "RETAIN_LAST":
-					dedupedVal = values[len(values)-1].Value() // key: last
-				case "SPLIT_AND_RETAIN_FIRST":
-					if len(values) > 0 {
-						split := strings.Split(values[0].String(), ",")
-						if len(split) > 0 {
-							dedupedVal = split[0]
-						}
+					raw = values[len(values)-1].Raw
+				case "SPLIT_AND_RETAIN_FIRST", "SPLIT_AND_RETAIN_LAST":
+					parts := strings.Split(values[0].String(), ",")
+					selected := parts[0]
+					if strings.EqualFold(strategy, "SPLIT_AND_RETAIN_LAST") {
+						selected = parts[len(parts)-1]
 					}
-				case "SPLIT_AND_RETAIN_LAST":
-					if len(values) > 0 {
-						split := strings.Split(values[0].String(), ",")
-						if len(split) > 0 {
-							dedupedVal = split[len(split)-1]
-						}
+					if data, err = sjson.SetBytes(data, key, selected); err != nil {
+						return nil, errors.Wrap(err, errDedupe.Error())
 					}
-				case "RETAIN_FIRST":
-					fallthrough
+					continue
 				default:
-					dedupedVal = values[0].Value() // key: first
+					raw = values[0].Raw // RETAIN_FIRST
 				}
 
-				if dedupedVal == nil {
-					continue
+				// A selected null is the literal "null"; absent and empty inputs
+				// were handled above. Never write an invalid fragment as raw JSON.
+				fragment := []byte(raw)
+				if !json.Valid(fragment) {
+					return nil, errors.Wrap(errors.New("invalid JSON fragment"), errDedupe.Error())
 				}
-				if data, err = sjson.SetBytes(data, key, dedupedVal); err != nil {
+				if data, err = sjson.SetRawBytes(data, key, fragment); err != nil {
 					return nil, errors.Wrap(err, errDedupe.Error())
 				}
 			}
