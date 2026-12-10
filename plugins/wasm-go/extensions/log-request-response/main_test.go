@@ -22,7 +22,17 @@ import (
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/higress-group/wasm-go/pkg/test"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
+
+// unwrapLogProperty reverses the encoding applied by setPropertyWithMarshal,
+// which stores json.Marshal(value)[1:len-1]: a JSON string literal with the
+// surrounding quotes stripped but inner quotes still escaped
+// (e.g. {\"path\":\"/x\"}). Re-wrapping it in quotes lets gjson un-escape it
+// back to the original text so the value can be parsed as a JSON object.
+func unwrapLogProperty(raw string) string {
+	return gjson.Parse(`"` + raw + `"`).String()
+}
 
 // 测试配置：基本配置 - 只启用请求头部日志
 var basicConfig = func() json.RawMessage {
@@ -730,5 +740,126 @@ func TestCompleteFlow(t *testing.T) {
 
 			host.CompleteHttp()
 		})
+	})
+}
+
+// TestHeaderNameNotUsedAsPath verifies that header names are serialized as opaque
+// JSON object keys rather than as sjson paths. A header name containing a dot
+// (e.g. "path.admin") must NOT rewrite/nest the value of another recorded header
+// (e.g. ":path"). Before the fix, sjson.Set treated the dot as a path separator,
+// turning {"path":"/x"} into {"path":{"admin":"..."}} and corrupting the logged
+// request line.
+func TestHeaderNameNotUsedAsPath(t *testing.T) {
+	test.RunTest(t, func(t *testing.T) {
+		t.Run("dotted request header does not corrupt :path", func(t *testing.T) {
+			host, status := test.NewTestHost(basicConfig)
+			defer host.Reset()
+			require.Equal(t, types.OnPluginStartStatusOK, status)
+
+			action := host.CallOnHttpRequestHeaders([][2]string{
+				{":authority", "example.com"},
+				{":method", "GET"},
+				{":path", "/api/v1/users"},
+				{":scheme", "https"},
+				// Attacker-controlled custom header whose name contains a dot.
+				// Under the old sjson-path implementation this rewrote the
+				// recorded "path" value into an object: {"path":{"admin":"true"}}.
+				{"path.admin", "true"},
+			})
+			require.Equal(t, types.ActionContinue, action)
+
+			raw, err := host.GetProperty([]string{logKeyRequestHeaders})
+			require.NoError(t, err)
+			// setPropertyWithMarshal stores marshalled[1:len-1] of json.Marshal(value),
+			// i.e. the header JSON with its quotes stripped but inner quotes still
+			// escaped (e.g. {\"path\":\"/x\"}). Re-wrap it as a JSON string literal
+			// so gjson un-escapes it back to the original header object text.
+			result := gjson.Parse(unwrapLogProperty(string(raw)))
+
+			// ":path" must remain the original request-line value, a string.
+			pathVal := result.Get("path")
+			require.True(t, pathVal.Exists(), "path key must be present")
+			require.Equal(t, gjson.String, pathVal.Type,
+				"path must stay a string, not be turned into an object by the dotted header")
+			require.Equal(t, "/api/v1/users", pathVal.String())
+
+			// The malicious header must be recorded verbatim under its own key.
+			// gjson also treats '.' as a path separator, so escape it when
+			// looking up a key that itself contains a dot.
+			require.Equal(t, "true", result.Get(`path\.admin`).String())
+
+			host.CompleteHttp()
+		})
+
+		t.Run("dotted response header does not corrupt :status", func(t *testing.T) {
+			host, status := test.NewTestHost(fullConfig)
+			defer host.Reset()
+			require.Equal(t, types.OnPluginStartStatusOK, status)
+
+			action := host.CallOnHttpResponseHeaders([][2]string{
+				{":status", "200"},
+				{"content-type", "application/json"},
+				{"status.code", "500"},
+			})
+			require.Equal(t, types.ActionContinue, action)
+
+			raw, err := host.GetProperty([]string{logKeyResponseHeaders})
+			require.NoError(t, err)
+			// See the request-header case: GetProperty returns the stored value
+			// with inner quotes still escaped, so unwrap it first.
+			result := gjson.Parse(unwrapLogProperty(string(raw)))
+
+			statusVal := result.Get("status")
+			require.True(t, statusVal.Exists())
+			require.Equal(t, gjson.String, statusVal.Type,
+				"status must stay a string, not be nested by the dotted header")
+			require.Equal(t, "200", statusVal.String())
+			require.Equal(t, "500", result.Get(`status\.code`).String())
+
+			host.CompleteHttp()
+		})
+	})
+}
+
+// TestMaxSizeUpperBound verifies that an oversized configured maxSize is capped
+// to maxBodyLogSize so a misconfigured or maliciously configured route cannot
+// force the gateway to buffer arbitrarily large bodies in the WASM heap
+// (memory-exhaustion DoS). The effective buffer cap is bounded regardless of
+// the configured value.
+func TestMaxSizeUpperBound(t *testing.T) {
+	test.RunGoTest(t, func(t *testing.T) {
+		huge := 1024 * 1024 * 1024 // 1GB, far above the cap
+
+		cfg := func() json.RawMessage {
+			data, _ := json.Marshal(map[string]interface{}{
+				"request": map[string]interface{}{
+					"body": map[string]interface{}{
+						"enabled":      true,
+						"maxSize":      huge,
+						"contentTypes": []string{"text/plain"},
+					},
+				},
+				"response": map[string]interface{}{
+					"body": map[string]interface{}{
+						"enabled":      true,
+						"maxSize":      huge,
+						"contentTypes": []string{"text/plain"},
+					},
+				},
+			})
+			return data
+		}()
+
+		host, status := test.NewTestHost(cfg)
+		defer host.Reset()
+		require.Equal(t, types.OnPluginStartStatusOK, status)
+
+		config, err := host.GetMatchConfig()
+		require.NoError(t, err)
+		pluginConfig := config.(*PluginConfig)
+
+		// Both directions must be clamped down to the safety cap, not 1GB.
+		require.Equal(t, maxBodyLogSize, pluginConfig.Request.Body.MaxSize)
+		require.Equal(t, maxBodyLogSize, pluginConfig.Response.Body.MaxSize)
 	})
 }
