@@ -732,3 +732,46 @@ func TestCompleteFlow(t *testing.T) {
 		})
 	})
 }
+
+// TestMaxSizeUpperBound verifies that an oversized configured maxSize is capped
+// to maxBodyLogSize so a misconfigured or maliciously configured route cannot
+// force the gateway to buffer arbitrarily large bodies in the WASM heap
+// (memory-exhaustion DoS). The effective buffer cap is bounded regardless of
+// the configured value.
+func TestMaxSizeUpperBound(t *testing.T) {
+	test.RunGoTest(t, func(t *testing.T) {
+		huge := 1024 * 1024 * 1024 // 1GB, far above the cap
+
+		cfg := func() json.RawMessage {
+			data, _ := json.Marshal(map[string]interface{}{
+				"request": map[string]interface{}{
+					"body": map[string]interface{}{
+						"enabled":      true,
+						"maxSize":      huge,
+						"contentTypes": []string{"text/plain"},
+					},
+				},
+				"response": map[string]interface{}{
+					"body": map[string]interface{}{
+						"enabled":      true,
+						"maxSize":      huge,
+						"contentTypes": []string{"text/plain"},
+					},
+				},
+			})
+			return data
+		}()
+
+		host, status := test.NewTestHost(cfg)
+		defer host.Reset()
+		require.Equal(t, types.OnPluginStartStatusOK, status)
+
+		config, err := host.GetMatchConfig()
+		require.NoError(t, err)
+		pluginConfig := config.(*PluginConfig)
+
+		// Both directions must be clamped down to the safety cap, not 1GB.
+		require.Equal(t, maxBodyLogSize, pluginConfig.Request.Body.MaxSize)
+		require.Equal(t, maxBodyLogSize, pluginConfig.Response.Body.MaxSize)
+	})
+}
