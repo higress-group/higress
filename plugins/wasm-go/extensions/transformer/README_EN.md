@@ -58,6 +58,11 @@ Note:
 * `host_pattern` and `path_pattern` support [RE2 syntax](https://pkg.go.dev/regexp/syntax), valid only for `replace`, `add`, `append` operations. In a transformation rule, only one of the two can be optionally filled. If both are filled, then `host_pattern` takes effect while `path_pattern` becomes ineffective.
 
 ## Transformation Operation Types
+
+In JSON bodies, `rename` and `map` from a JSON body keep the source value's original JSON fragment. `append` preserves existing array elements or places a previous non-array value first in the new array. Preserved values keep their number literals, object member order, and string escape spellings. The surrounding JSON whitespace can be reformatted. These output changes matter when comparing or signing the body by bytes.
+
+Configured values for `add`, `replace`, and `append` still use the `value_type` conversion. A configured `number` or a number inside a configured `object` can be rounded as a floating-point number. For example, a new configured value of `9007199254740993` can be written as `9007199254740992`.
+
 | Operation Type | Key Field Meaning | Value Field Meaning | Description |
 | :----: | :----: | :----: | ------------------------------------------------------------ |
 | Remove remove | Target key | Not required | If the specified `key` exists, delete it; otherwise, no operation |
