@@ -112,3 +112,7 @@ keepOriginalModelName: true
 For example, with model `MiniMax/MiniMax-M2.7`, after processing by the plugin:
 - Request header `x-higress-llm-provider` is set to `MiniMax`
 - The model field in the request body remains `MiniMax/MiniMax-M2.7` (not rewritten)
+
+After automatic selection, the full target is written to modelToHeader (or x-higress-llm-model), followed by addProviderHeader, then the body model according to keepOriginalModelName. When both headers share a name, the provider write wins. The first slash separates the provider. Later slashes remain in the model. An unresolved selection preserves the request headers and body.
+
+Existing automatic-routing configurations now apply provider headers and strip the body prefix when keepOriginalModelName is false. Updates use the same best-effort behavior as explicit models: header failures do not stop processing, JSON construction errors are logged and forwarded, and host body replacement errors also continue. Earlier successful header writes are not rolled back.
