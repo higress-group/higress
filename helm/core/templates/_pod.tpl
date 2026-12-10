@@ -149,7 +149,7 @@ template:
         - containerPort: 15090
           protocol: TCP
           name: http-envoy-prom
-        {{- if or .Values.global.local .Values.global.kind }}
+        {{- if or .Values.gateway.hostPorts (or .Values.global.local .Values.global.kind) }}
         - containerPort: {{ .Values.gateway.httpPort }}
           hostPort:  {{ .Values.gateway.httpPort }}
           name: http
@@ -243,8 +243,8 @@ template:
           - name: tmp
             mountPath: /tmp
       {{- end }}
-    {{- if .Values.gateway.hostNetwork }}
     hostNetwork: {{ .Values.gateway.hostNetwork }}
+    {{- if .Values.gateway.hostNetwork }}
     dnsPolicy: ClusterFirstWithHostNet
     {{- end }}
     {{- with .Values.gateway.nodeSelector }}
