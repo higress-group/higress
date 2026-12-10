@@ -193,7 +193,7 @@ func onHttpRequestHeaders(context wrapper.HttpContext, config QuotaConfig) types
 	// there is no need to read request body when it is on chat completion mode
 	context.DontReadRequestBody()
 	// check quota here
-	config.redisClient.Get(config.RedisKeyPrefix+consumer, func(response resp.Value) {
+	err = config.redisClient.Get(config.RedisKeyPrefix+consumer, func(response resp.Value) {
 		isDenied := false
 		if err := response.Error(); err != nil {
 			isDenied = true
@@ -211,6 +211,11 @@ func onHttpRequestHeaders(context wrapper.HttpContext, config QuotaConfig) types
 		}
 		proxywasm.ResumeHttpRequest()
 	})
+	if err != nil {
+		log.Errorf("redis Get failed for consumer %s: %v", consumer, err)
+		util.SendResponse(http.StatusServiceUnavailable, "ai-quota.error", "text/plain", fmt.Sprintf("redis error:%v", err))
+		return types.ActionContinue
+	}
 	return types.HeaderStopAllIterationAndWatermark
 }
 
