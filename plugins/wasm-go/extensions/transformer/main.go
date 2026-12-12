@@ -1078,7 +1078,7 @@ func (h jsonHandler) handle(host, path string, oriData []byte, mapSourceData map
 				if !value.Exists() {
 					continue
 				}
-				if data, err = sjson.SetBytes(data, newKey, value.Value()); err != nil {
+				if data, err = sjson.SetRawBytes(data, newKey, []byte(value.Raw)); err != nil {
 					return nil, errors.Wrap(err, errRename.Error())
 				}
 				if data, err = sjson.DeleteBytes(data, oldKey); err != nil {
@@ -1150,28 +1150,25 @@ func (h jsonHandler) handle(host, path string, oriData []byte, mapSourceData map
 					continue
 				}
 
-				// oldValue exists
+				// Encode only the configured value. Re-encoding the old value
+				// would round numbers and change the original JSON tokens.
+				encoded, err := json.Marshal(convertedAppendValue)
+				if err != nil {
+					return nil, errors.Wrap(err, errAppend.Error())
+				}
+				var appended []byte
 				if oldValue.IsArray() {
-					if len(oldValue.Array()) == 0 {
-						if data, err = sjson.SetBytes(data, key, []interface{}{convertedAppendValue}); err != nil { // key: [appendValue]
-							return nil, errors.Wrap(err, errAppend.Error())
-						}
-						continue
-					}
-
-					// len(oldValue.Array()) != 0
-					oldValues := make([]interface{}, 0, len(oldValue.Array())+1)
-					for _, val := range oldValue.Array() {
-						oldValues = append(oldValues, val.Value())
-					}
-					if data, err = sjson.SetBytes(data, key, append(oldValues, convertedAppendValue)); err != nil { // key: [oldValue..., appendValue]
+					appended, err = sjson.SetRawBytes([]byte(oldValue.Raw), "-1", encoded)
+					if err != nil {
 						return nil, errors.Wrap(err, errAppend.Error())
 					}
-					continue
+				} else {
+					appended = []byte("[" + oldValue.Raw + "," + string(encoded) + "]")
 				}
-
-				// oldValue is not array
-				if data, err = sjson.SetBytes(data, key, []interface{}{oldValue.Value(), convertedAppendValue}); err != nil { // key: [oldValue, appendValue]
+				if !json.Valid(appended) {
+					return nil, errors.Wrap(errors.New("invalid JSON fragment"), errAppend.Error())
+				}
+				if data, err = sjson.SetRawBytes(data, key, appended); err != nil {
 					return nil, errors.Wrap(err, errAppend.Error())
 				}
 			}
@@ -1198,7 +1195,7 @@ func (h jsonHandler) handle(host, path string, oriData []byte, mapSourceData map
 						proxywasm.LogDebugf("map key:%s to key:%s success, value is: %v", fromKey, toKey, fromValue)
 					case "bodyJson":
 						if valueJson, ok := fromValue.(gjson.Result); ok {
-							if data, err = sjson.SetBytes(data, toKey, valueJson.Value()); err != nil {
+							if data, err = sjson.SetRawBytes(data, toKey, []byte(valueJson.Raw)); err != nil {
 								return nil, errors.Wrap(err, errMap.Error())
 							}
 							proxywasm.LogDebugf("map key:%s to key:%s success, value is: %v", fromKey, toKey, fromValue)
