@@ -235,12 +235,25 @@ func onHttpRequestHeader(ctx wrapper.HttpContext, pluginConfig config.PluginConf
 	initContext(ctx)
 
 	rawPath := ctx.Path()
+	path, err := url.Parse(rawPath)
+	if err != nil {
+		log.Errorf("[onHttpRequestHeader] failed to parse request path %q: %v", rawPath, err)
+		ctx.DontReadRequestBody()
+		ctx.DontReadResponseBody()
+		_ = proxywasm.SendHttpResponseWithDetail(
+			http.StatusBadRequest,
+			"ai-proxy.invalid_path",
+			util.CreateHeaders(util.HeaderContentType, util.MimeTypeTextPlain),
+			[]byte("invalid request path"),
+			-1,
+		)
+		return types.ActionPause
+	}
 
 	defer func() {
 		saveContextsToHeaders(ctx)
 	}()
 
-	path, _ := url.Parse(rawPath)
 	apiName := getApiName(path.Path)
 	providerConfig := pluginConfig.GetProviderConfig()
 	if providerConfig.IsOriginal() {
