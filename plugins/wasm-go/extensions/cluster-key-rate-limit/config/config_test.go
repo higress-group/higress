@@ -376,3 +376,48 @@ func TestParseClusterKeyRateLimitConfig_AcceptsSupportedLimitKeyForms(t *testing
 		})
 	}
 }
+
+// TestParseClusterKeyRateLimitConfig_RejectsMultipleTimeWindows 守住「时间窗口选填一项」的约定。
+// 原实现用 map 遍历取第一个命中的窗口，同时配置多个时行为取决于 map 遍历顺序，
+// 同一份配置在不同实例上会命中不同窗口。
+func TestParseClusterKeyRateLimitConfig_RejectsMultipleTimeWindows(t *testing.T) {
+	tests := []struct {
+		name       string
+		json       string
+		wantErrors []string
+	}{
+		{
+			name: "GlobalThreshold",
+			json: `{
+				"rule_name": "multi-window",
+				"global_threshold": {
+					"query_per_second": 100,
+					"query_per_hour": 3600
+				}
+			}`,
+			wantErrors: []string{"only one of", "can be set, got both"},
+		},
+		{
+			name: "RuleItem",
+			json: `{
+				"rule_name": "multi-window",
+				"rule_items": [{
+					"limit_by_header": "x-user",
+					"limit_keys": [{"key": "alice", "query_per_second": 1, "query_per_minute": 60}]
+				}]
+			}`,
+			wantErrors: []string{"invalid time window for key 'alice'", "only one of"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var config ClusterKeyRateLimitConfig
+			err := ParseClusterKeyRateLimitConfig(gjson.Parse(tt.json), &config)
+			if assert.Error(t, err) {
+				for _, want := range tt.wantErrors {
+					assert.Contains(t, err.Error(), want)
+				}
+			}
+		})
+	}
+}

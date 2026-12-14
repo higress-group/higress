@@ -51,8 +51,7 @@ const (
 	MaxRuleItems = 10
 )
 
-// timeWindows 以固定顺序声明时间窗口。遍历 map 的顺序是随机的，
-// 配置里同时出现多个窗口时会产生组间不一致的限流窗口，因此这里改用切片。
+// timeWindows 固定顺序声明时间窗口，避免 map 遍历顺序随机导致的行为不一致。
 var timeWindows = []struct {
 	key      string
 	duration int64
@@ -63,9 +62,7 @@ var timeWindows = []struct {
 	{"token_per_day", SecondsPerDay},
 }
 
-// parseTimeWindow 从配置项中解析时间窗口。文档约定四个窗口"选填一项"，
-// 同时配置多个时返回错误，避免同一份配置在不同实例上静默命中不同窗口。
-// 未配置任何窗口时返回空 key，由调用方给出各自的错误提示。
+// parseTimeWindow 解析时间窗口。多个窗口同时配置时返回错误，未配置时返回空 key。
 func parseTimeWindow(item gjson.Result) (key string, duration, count int64, err error) {
 	for _, window := range timeWindows {
 		value := item.Get(window.key)
@@ -423,7 +420,7 @@ func exampleLimitKeyForType(limitType LimitRuleItemType) string {
 func createConfigItemFromRate(item gjson.Result, itemType LimitConfigItemType, key string, ipNet *iptree.IPTree, regexp *re.Regexp) (*LimitConfigItem, error) {
 	timeWindowKey, duration, count, err := parseTimeWindow(item)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("invalid time window for key '%s': %w", key, err)
 	}
 	if timeWindowKey == "" {
 		return nil, errors.New("one of 'token_per_second', 'token_per_minute', 'token_per_hour', or 'token_per_day' must be set for key: " + key)
