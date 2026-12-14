@@ -358,6 +358,28 @@ func TestOnHttpRequestHeaders(t *testing.T) {
 			require.Equal(t, "rsp type conversion fail", string(response.Data))
 			host.CompleteHttp()
 		})
+
+		for _, malformedPath := range []string{"/foo%zz", "/bar%"} {
+			malformedPath := malformedPath
+			t.Run("malformed percent-escape in path "+malformedPath, func(t *testing.T) {
+				host, status := test.NewTestHost(basicConfig)
+				defer host.Reset()
+				require.Equal(t, types.OnPluginStartStatusOK, status)
+
+				action := host.CallOnHttpRequestHeaders([][2]string{
+					{":authority", "example.com"},
+					{":path", malformedPath},
+					{":method", "GET"},
+				})
+				require.Equal(t, types.HeaderStopAllIterationAndWatermark, action)
+
+				response := host.GetLocalResponse()
+				require.NotNil(t, response)
+				require.Equal(t, uint32(http.StatusBadRequest), response.StatusCode)
+				require.Equal(t, "opa.invalid_path", response.StatusCodeDetail)
+				host.CompleteHttp()
+			})
+		}
 	})
 }
 

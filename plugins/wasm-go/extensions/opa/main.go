@@ -102,7 +102,18 @@ func opaCall(ctx wrapper.HttpContext, config OpaConfig, body []byte, log log.Log
 	if len(body) != 0 {
 		request["body"] = body
 	}
-	parse, _ := url.Parse(ctx.Path())
+	parse, err := url.Parse(ctx.Path())
+	if err != nil {
+		log.Errorf("failed to parse request path %q: %v", ctx.Path(), err)
+		proxywasm.SendHttpResponseWithDetail(
+			http.StatusBadRequest,
+			"opa.invalid_path",
+			nil,
+			[]byte("invalid request path"),
+			-1,
+		)
+		return types.ActionPause
+	}
 	query, _ := url.ParseQuery(parse.RawQuery)
 	request["query"] = query
 

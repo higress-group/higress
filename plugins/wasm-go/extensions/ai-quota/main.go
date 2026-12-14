@@ -169,7 +169,12 @@ func onHttpRequestHeaders(context wrapper.HttpContext, config QuotaConfig) types
 	}
 
 	rawPath := context.Path()
-	path, _ := url.Parse(rawPath)
+	path, err := url.Parse(rawPath)
+	if err != nil {
+		log.Errorf("failed to parse request path %q: %v", rawPath, err)
+		util.SendResponse(http.StatusBadRequest, "ai-quota.invalid_path", "text/plain", "invalid request path")
+		return types.ActionPause
+	}
 	chatMode, adminMode := getOperationMode(path.Path, config.AdminPath, config.EnablePathSuffixes)
 	context.SetContext("chatMode", chatMode)
 	context.SetContext("adminMode", adminMode)

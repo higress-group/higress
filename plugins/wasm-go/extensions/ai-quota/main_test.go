@@ -276,6 +276,29 @@ func TestOnHttpRequestHeaders(t *testing.T) {
 			// 无consumer应该返回ActionContinue
 			require.Equal(t, types.ActionContinue, action)
 		})
+
+		for _, malformedPath := range []string{"/v1/chat/completions%zz", "/bar%"} {
+			malformedPath := malformedPath
+			t.Run("malformed percent-escape in path "+malformedPath, func(t *testing.T) {
+				host, status := test.NewTestHost(basicConfig)
+				defer host.Reset()
+				require.Equal(t, types.OnPluginStartStatusOK, status)
+
+				action := host.CallOnHttpRequestHeaders([][2]string{
+					{":authority", "example.com"},
+					{":path", malformedPath},
+					{":method", "POST"},
+					{"x-mse-consumer", "consumer1"},
+				})
+				require.Equal(t, types.ActionPause, action)
+
+				response := host.GetLocalResponse()
+				require.NotNil(t, response)
+				require.Equal(t, uint32(http.StatusBadRequest), response.StatusCode)
+				require.Equal(t, "ai-quota.invalid_path", response.StatusCodeDetail)
+				host.CompleteHttp()
+			})
+		}
 	})
 }
 
