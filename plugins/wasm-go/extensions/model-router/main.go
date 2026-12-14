@@ -250,24 +250,31 @@ func handleJsonBody(ctx wrapper.HttpContext, config ModelRouterConfig, body []by
 			log.Infof("auto routing: no rule matched, using default model: %s", config.defaultModel)
 		}
 
-		if targetModel != "" {
-			// Set the matched model to the header for routing
-			modelHeader := DefaultModelHeader
-			if config.modelToHeader != "" {
-				modelHeader = config.modelToHeader
-			}
-			_ = proxywasm.ReplaceHttpRequestHeader(modelHeader, targetModel)
-			// Update the model field in the request body
-			newBody, err := sjson.SetBytes(body, config.modelKey, targetModel)
-			if err != nil {
-				log.Errorf("failed to update model in auto routing json body: %v", err)
-				return types.ActionContinue
-			}
-			_ = proxywasm.ReplaceHttpRequestBody(newBody)
-			log.Debugf("auto routing: updated body model field to: %s", targetModel)
-		} else {
+		if targetModel == "" {
 			log.Warnf("auto routing: no rule matched and no default model configured")
+			return types.ActionContinue
 		}
+		modelValue = targetModel
+		modelHeader := config.modelToHeader
+		if modelHeader == "" {
+			modelHeader = DefaultModelHeader
+		}
+		_ = proxywasm.ReplaceHttpRequestHeader(modelHeader, modelValue)
+		bodyModel := modelValue
+		if config.addProviderHeader != "" {
+			if provider, model, found := strings.Cut(modelValue, "/"); found {
+				_ = proxywasm.ReplaceHttpRequestHeader(config.addProviderHeader, provider)
+				if !config.keepOriginalModelName {
+					bodyModel = model
+				}
+			}
+		}
+		newBody, err := sjson.SetBytes(body, config.modelKey, bodyModel)
+		if err != nil {
+			log.Errorf("failed to update model in auto routing json body: %v", err)
+			return types.ActionContinue
+		}
+		_ = proxywasm.ReplaceHttpRequestBody(newBody)
 		return types.ActionContinue
 	}
 
