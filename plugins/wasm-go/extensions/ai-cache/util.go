@@ -140,11 +140,19 @@ func processSSEMessage(ctx wrapper.HttpContext, c config.PluginConfig, sseMessag
 		log.Debugf("single sse message: %s", chunk)
 		subMessages := strings.Split(chunk, "\n")
 		var message string
+		commentOnly := true
 		for _, msg := range subMessages {
+			if strings.HasPrefix(msg, ":") {
+				continue
+			}
+			commentOnly = false
 			if strings.HasPrefix(msg, "data:") {
 				message = msg
 				break
 			}
+		}
+		if commentOnly {
+			continue
 		}
 		if len(message) < 6 {
 			return content, fmt.Errorf("[processSSEMessage] invalid message: %s", message)

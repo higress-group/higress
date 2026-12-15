@@ -930,6 +930,44 @@ func TestOnHttpResponseHeaders(t *testing.T) {
 
 func TestOnHttpResponseBody(t *testing.T) {
 	test.RunTest(t, func(t *testing.T) {
+		const first = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n"
+		const last = "data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\n\ndata: [DONE]\n\n"
+		for _, tc := range []struct {
+			name   string
+			chunks []string
+			cache  bool
+		}{
+			{"leading SSE heartbeat", []string{": ping\n\n", first, last}, true},
+			{"split SSE comment between events", []string{first + ": pi", "ng\n:\n\n", last}, true},
+			{"SSE comment in final chunk", []string{first, ": ping\n\n" + last}, true},
+			{"SSE comment alongside data", []string{": ping\n" + first, last}, true},
+			{"SSE comment followed by malformed line", []string{first, ": ping\ninvalid\n\n", last}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				host, status := test.NewTestHost(basicRedisConfig)
+				defer host.Reset()
+				require.Equal(t, types.OnPluginStartStatusOK, status)
+				host.CallOnHttpRequestHeaders([][2]string{
+					{":authority", "example.com"}, {":path", "/v1/chat/completions"}, {":method", "POST"},
+					{"content-type", "application/json"}, {"x-mse-consumer", "test-consumer"},
+				})
+				host.CallOnHttpRequestBody([]byte(`{"messages":[{"role":"user","content":"Hi"}],"stream":true}`))
+				require.Len(t, host.GetRedisCalloutAttributes(), 1)
+				host.CallOnRedisCall(0, test.CreateRedisRespNull())
+				host.CallOnHttpResponseHeaders([][2]string{{":status", "200"}, {"content-type", "text/event-stream"}})
+				for i, chunk := range tc.chunks {
+					require.Equal(t, types.ActionContinue, host.CallOnHttpStreamingResponseBody([]byte(chunk), i == len(tc.chunks)-1))
+				}
+				calls := host.GetRedisCalloutAttributes()
+				if !tc.cache {
+					require.Empty(t, calls)
+					return
+				}
+				require.Len(t, calls, 1)
+				require.Contains(t, string(calls[0].Query), "$11\r\nHello world\r\n")
+			})
+		}
+
 		// 测试基本响应体处理
 		t.Run("basic response body", func(t *testing.T) {
 			host, status := test.NewTestHost(basicRedisConfig)
