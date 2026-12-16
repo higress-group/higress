@@ -289,6 +289,7 @@ type StreamingToolCallsBuffer struct {
 	ToolCalls       map[int]*ToolCall // keyed by index (OpenAI format)
 	InToolBlock     map[int]bool      // tracks which indices are in tool_use blocks (Claude format)
 	ArgumentsBuffer map[int]string    // buffers partial JSON arguments (Claude format)
+	InitialInput    map[int]string    // serialized initial input, kept separate from deltas
 }
 
 // extractStreamingToolCalls extracts and assembles tool calls from streaming response chunks (OpenAI format)
@@ -349,6 +350,10 @@ func extractClaudeStreamingToolCalls(data []byte, buffer *StreamingToolCallsBuff
 		}
 	}
 
+	if buffer.InitialInput == nil {
+		buffer.InitialInput = make(map[int]string)
+	}
+
 	chunks := bytes.Split(bytes.TrimSpace(wrapper.UnifySSEChunk(data)), []byte("\n\n"))
 	for _, chunk := range chunks {
 		// Get event type
@@ -379,12 +384,13 @@ func extractClaudeStreamingToolCalls(data []byte, buffer *StreamingToolCallsBuff
 				buffer.ToolCalls[index] = tc
 				buffer.InToolBlock[index] = true
 				buffer.ArgumentsBuffer[index] = ""
+				delete(buffer.InitialInput, index)
 
 				// Try to extract initial input if present
 				if input := gjson.GetBytes(chunk, ClaudeContentBlockInput); input.Exists() {
 					if inputMap, ok := input.Value().(map[string]interface{}); ok {
 						if jsonBytes, err := json.Marshal(inputMap); err == nil {
-							buffer.ArgumentsBuffer[index] = string(jsonBytes)
+							buffer.InitialInput[index] = string(jsonBytes)
 						}
 					}
 				}
@@ -393,10 +399,10 @@ func extractClaudeStreamingToolCalls(data []byte, buffer *StreamingToolCallsBuff
 		case "content_block_delta":
 			// Check if we're in a tool block
 			index := int(gjson.GetBytes(chunk, ClaudeIndex).Int())
-			if buffer.InToolBlock[index] {
+			if buffer.InToolBlock[index] && gjson.GetBytes(chunk, "delta.type").String() == "input_json_delta" {
 				// Accumulate partial JSON arguments
 				partialJSON := gjson.GetBytes(chunk, ClaudeDeltaPartialJSON)
-				if partialJSON.Exists() {
+				if partialJSON.Type == gjson.String && partialJSON.String() != "" {
 					buffer.ArgumentsBuffer[index] += partialJSON.String()
 				}
 			}
@@ -409,8 +415,14 @@ func extractClaudeStreamingToolCalls(data []byte, buffer *StreamingToolCallsBuff
 
 				// Parse accumulated arguments and set them
 				if tc, exists := buffer.ToolCalls[index]; exists {
-					tc.Function.Arguments = buffer.ArgumentsBuffer[index]
+					tc.Function.Arguments = buffer.InitialInput[index]
+					fragment := buffer.ArgumentsBuffer[index]
+					if gjson.Valid(fragment) && gjson.Parse(fragment).IsObject() {
+						tc.Function.Arguments = fragment
+					}
 				}
+				delete(buffer.ArgumentsBuffer, index)
+				delete(buffer.InitialInput, index)
 			}
 		}
 	}
@@ -1528,10 +1540,10 @@ func setSpanAttribute(key string, value interface{}) {
 
 // isErrorResponse checks whether the LLM response indicates an error.
 // Detects errors by:
-// 1. Response body contains non-null "error" field at root level (OpenAI/Anthropic format).
-//    Handles both raw JSON and SSE "data: " prefixed chunks, including multi-event
-//    streaming buffers.
-// 2. HTTP status code >= 400 as fallback when body is empty.
+//  1. Response body contains non-null "error" field at root level (OpenAI/Anthropic format).
+//     Handles both raw JSON and SSE "data: " prefixed chunks, including multi-event
+//     streaming buffers.
+//  2. HTTP status code >= 400 as fallback when body is empty.
 //
 // Note: some providers (e.g. Anthropic streaming responses) emit {"error":""}
 // even on success; an empty-string error is treated as not-an-error to avoid
