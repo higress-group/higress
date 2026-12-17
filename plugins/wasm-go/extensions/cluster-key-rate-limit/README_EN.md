@@ -53,6 +53,8 @@ It supports three rate limiting modes:
 | query_per_hour           | int  | No (choose one of `query_per_second`, `query_per_minute`, `query_per_hour`, `query_per_day`) | -           | Allowed requests per hour.           |  
 | query_per_day            | int  | No (choose one of `query_per_second`, `query_per_minute`, `query_per_hour`, `query_per_day`) | -           | Allowed requests per day.            |  
 
+Note: Configuring multiple time windows at the same time in `global_threshold` or `limit_keys` will cause the plugin configuration to fail to load, and requests on that route will return 500.
+
 ### Configuration Fields for `rule_items`
 
 | Configuration Item            | Type          | Required                          | Default Value | Description                                                                 |  

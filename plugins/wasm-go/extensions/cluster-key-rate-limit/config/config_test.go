@@ -395,7 +395,7 @@ func TestParseClusterKeyRateLimitConfig_RejectsMultipleTimeWindows(t *testing.T)
 					"query_per_hour": 3600
 				}
 			}`,
-			wantErrors: []string{"only one of", "can be set, got both"},
+			wantErrors: []string{"only one of 'query_per_second', 'query_per_minute', 'query_per_hour', or 'query_per_day' can be set, got both 'query_per_second' and 'query_per_hour'"},
 		},
 		{
 			name: "RuleItem",
@@ -406,7 +406,7 @@ func TestParseClusterKeyRateLimitConfig_RejectsMultipleTimeWindows(t *testing.T)
 					"limit_keys": [{"key": "alice", "query_per_second": 1, "query_per_minute": 60}]
 				}]
 			}`,
-			wantErrors: []string{"invalid time window for key 'alice'", "only one of"},
+			wantErrors: []string{"invalid time window for key 'alice'", "got both 'query_per_second' and 'query_per_minute'"},
 		},
 	}
 	for _, tt := range tests {

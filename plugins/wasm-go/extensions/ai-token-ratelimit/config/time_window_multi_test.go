@@ -51,7 +51,7 @@ func TestParseAiTokenRateLimitConfig_RejectsMultipleTimeWindows(t *testing.T) {
 			err := ParseAiTokenRateLimitConfig(gjson.Parse(tt.json), &config)
 			if assert.Error(t, err) {
 				assert.Contains(t, err.Error(), tt.want)
-				assert.Contains(t, err.Error(), "only one of")
+				assert.Contains(t, err.Error(), "only one of 'token_per_second', 'token_per_minute', 'token_per_hour', or 'token_per_day' can be set, got both 'token_per_minute' and 'token_per_hour'")
 			}
 		})
 	}

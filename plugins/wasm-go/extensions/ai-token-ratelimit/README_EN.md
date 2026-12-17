@@ -50,6 +50,7 @@ Plugin execution priority: `600`
 | token_per_hour        | int  | No, one of `token_per_second`, `token_per_minute`, `token_per_hour`, `token_per_day` is required | - | Allowed number of request tokens per hour     |
 | token_per_day         | int  | No, one of `token_per_second`, `token_per_minute`, `token_per_hour`, `token_per_day` is required | - | Allowed number of request tokens per day      |
 
+Note: Configuring multiple time windows at the same time in `global_threshold` or `limit_keys` will cause the plugin configuration to fail to load, and requests on that route will return 500.
 
 ### Description of Configuration Fields in `rule_items`
 

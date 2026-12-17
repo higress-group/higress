@@ -62,6 +62,15 @@ var timeWindows = []struct {
 	{"token_per_day", SecondsPerDay},
 }
 
+// timeWindowNames 拼接全部时间窗口配置项名，供错误文案使用，避免与 timeWindows 切片失配。
+func timeWindowNames() string {
+	names := make([]string, 0, len(timeWindows))
+	for _, window := range timeWindows {
+		names = append(names, "'"+window.key+"'")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + ", or " + names[len(names)-1]
+}
+
 // parseTimeWindow 解析时间窗口。多个窗口同时配置时返回错误，未配置时返回空 key。
 func parseTimeWindow(item gjson.Result) (key string, duration, count int64, err error) {
 	for _, window := range timeWindows {
@@ -70,7 +79,7 @@ func parseTimeWindow(item gjson.Result) (key string, duration, count int64, err 
 			continue
 		}
 		if key != "" {
-			return "", 0, 0, fmt.Errorf("only one of 'token_per_second', 'token_per_minute', 'token_per_hour', or 'token_per_day' can be set, got both '%s' and '%s'", key, window.key)
+			return "", 0, 0, fmt.Errorf("only one of %s can be set, got both '%s' and '%s'", timeWindowNames(), key, window.key)
 		}
 		key, duration, count = window.key, window.duration, value.Int()
 	}

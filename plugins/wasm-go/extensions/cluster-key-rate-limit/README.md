@@ -51,6 +51,8 @@ description: 基于 Key 集群限流插件配置参考
 | query_per_hour   | int  | 否，`query_per_second`,`query_per_minute`,`query_per_hour`,`query_per_day` 中选填一项 | -      | 允许每小时请求次数 |
 | query_per_day    | int  | 否，`query_per_second`,`query_per_minute`,`query_per_hour`,`query_per_day` 中选填一项 | -      | 允许每天请求次数   |
 
+注意：`global_threshold` 与 `limit_keys` 中同时配置多个时间窗口会导致插件配置加载失败，该路由上的请求返回 500。
+
 `rule_items` 中每一项的配置字段说明。
 
 | 配置项                | 类型            | 必填                   | 默认值 | 说明                                                                                                                                                       |

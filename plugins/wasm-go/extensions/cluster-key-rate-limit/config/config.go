@@ -66,19 +66,28 @@ var timeWindows = []struct {
 	{"query_per_day", SecondsPerDay},
 }
 
+// timeWindowNames 拼接全部时间窗口配置项名，供错误文案使用，避免与 timeWindows 切片失配。
+func timeWindowNames() string {
+	names := make([]string, 0, len(timeWindows))
+	for _, window := range timeWindows {
+		names = append(names, "'"+window.key+"'")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + ", or " + names[len(names)-1]
+}
+
 // parseTimeWindow 解析时间窗口。多个窗口同时配置时返回错误，未配置时返回空 key。
-func parseTimeWindow(item gjson.Result) (key string, duration int64, err error) {
+func parseTimeWindow(item gjson.Result) (key string, duration, count int64, err error) {
 	for _, window := range timeWindows {
 		value := item.Get(window.key)
 		if !value.Exists() {
 			continue
 		}
 		if key != "" {
-			return "", 0, fmt.Errorf("only one of 'query_per_second', 'query_per_minute', 'query_per_hour', or 'query_per_day' can be set, got both '%s' and '%s'", key, window.key)
+			return "", 0, 0, fmt.Errorf("only one of %s can be set, got both '%s' and '%s'", timeWindowNames(), key, window.key)
 		}
-		key, duration = window.key, window.duration
+		key, duration, count = window.key, window.duration, value.Int()
 	}
-	return key, duration, nil
+	return key, duration, count, nil
 }
 
 type ClusterKeyRateLimitConfig struct {
@@ -253,14 +262,13 @@ func initLimitRule(json gjson.Result, config *ClusterKeyRateLimitConfig) error {
 }
 
 func parseGlobalThreshold(item gjson.Result) (*GlobalThreshold, error) {
-	timeWindowKey, duration, err := parseTimeWindow(item)
+	timeWindowKey, duration, count, err := parseTimeWindow(item)
 	if err != nil {
 		return nil, err
 	}
 	if timeWindowKey == "" {
 		return nil, errors.New("one of 'query_per_second', 'query_per_minute', 'query_per_hour', or 'query_per_day' must be set for global_threshold")
 	}
-	count := item.Get(timeWindowKey).Int()
 	if count <= 0 {
 		return nil, fmt.Errorf("'%s' must be a positive integer, got %d", timeWindowKey, count)
 	}
@@ -419,14 +427,13 @@ func exampleLimitKeyForType(limitType LimitRuleItemType) string {
 }
 
 func createConfigItemFromRate(item gjson.Result, itemType LimitConfigItemType, key string, ipNet *iptree.IPTree, regexp *re.Regexp) (*LimitConfigItem, error) {
-	timeWindowKey, duration, err := parseTimeWindow(item)
+	timeWindowKey, duration, count, err := parseTimeWindow(item)
 	if err != nil {
 		return nil, fmt.Errorf("invalid time window for key '%s': %w", key, err)
 	}
 	if timeWindowKey == "" {
 		return nil, errors.New("one of 'query_per_second', 'query_per_minute', 'query_per_hour', or 'query_per_day' must be set for key: " + key)
 	}
-	count := item.Get(timeWindowKey).Int()
 	if count <= 0 {
 		return nil, fmt.Errorf("'%s' must be a positive integer for key '%s', got %d", timeWindowKey, key, count)
 	}
