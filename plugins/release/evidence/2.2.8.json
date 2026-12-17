@@ -1,0 +1,28 @@
+{
+  "plugins": {
+    "hmac-auth": {
+      "wasmSha256": "e4b6ffa28c277d5e20c70f7af5a7340b9efcff5908bce297415dffa556212524",
+      "candidateRef": "higress-registry.cn-hangzhou.cr.aliyuncs.com/candidates/hmac-auth:d0cda591ec927ca7dd43d3a3448c15963d827c0ec03e0c909ea4038e93827c383d26b3bb6af0f39fe23e901464ca6918bf08f0b6cd24443fc536ca9dd809d48b@sha256:9a18fd5affe8745f80d667dcac6246ee54bb2d39f51fa34de49554aa9a46e53f",
+      "digest": "sha256:9a18fd5affe8745f80d667dcac6246ee54bb2d39f51fa34de49554aa9a46e53f",
+      "sourceCommit": "43cc071ed06dc33590864ce20096c853936c98f6",
+      "inputHash": "sha256:3d26b3bb6af0f39fe23e901464ca6918bf08f0b6cd24443fc536ca9dd809d48b"
+    }
+  },
+  "historyEvidence": {
+    "schemaVersion": 1,
+    "controlRef": "higress-registry.cn-hangzhou.cr.aliyuncs.com/plugins/ai-agent:2.0.5",
+    "controlDigest": "sha256:182792979364666b943f66dd8d968b0c79d11c0282b3793cb8a14f9c2da080ef",
+    "entries": {
+      "hmac-auth": {
+        "version": "2.0.1",
+        "digest": "sha256:b59ea54c46b67de70cd8c89400e052f1999f4a97da3187dabb952138ef4fd1e9",
+        "wasmSha256": "f54acc8ca14a566b88bbc690ff544e626ca9806f664b36526aa789f335edc460",
+        "publication": "published",
+        "observedDigest": "sha256:b59ea54c46b67de70cd8c89400e052f1999f4a97da3187dabb952138ef4fd1e9",
+        "observedVersion": "2.0.1",
+        "observedRevision": "c4c537f37175befc375e65ba059e8df477dc52a4",
+        "observedInputHash": "sha256:83d8c1e80a9779cf3a40ac239260e071456185bfdba2004f3c36a4ef3540cf7a"
+      }
+    }
+  }
+}

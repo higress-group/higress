@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "gatewayVersion": "2.2.8",
+  "sourceCommit": "43cc071ed06dc33590864ce20096c853936c98f6",
+  "baseCommit": "9d9417699216cf1785398c924c4d81b5e859c39f",
+  "previousRelease": "2.2.7",
+  "catalogSha256": "cd5d1a1429f4b392097d37bc58a33d2104c347b83544f9e256162860eddd4047",
+  "planId": "sha256:d0cda591ec927ca7dd43d3a3448c15963d827c0ec03e0c909ea4038e93827c38",
+  "plugins": [
+    {
+      "logicalId": "hmac-auth",
+      "implementation": "cpp",
+      "sourceDir": "plugins/wasm-cpp/extensions/hmac_auth",
+      "image": "plugins/hmac-auth",
+      "previousVersion": "2.0.1",
+      "version": "2.0.2",
+      "inputHash": "sha256:3d26b3bb6af0f39fe23e901464ca6918bf08f0b6cd24443fc536ca9dd809d48b",
+      "changedPaths": [
+        "plugins/wasm-cpp/extensions/hmac_auth/VERSION",
+        "plugins/wasm-cpp/extensions/hmac_auth/plugin.cc",
+        "plugins/wasm-cpp/extensions/hmac_auth/plugin_test.cc"
+      ]
+    }
+  ],
+  "deferred": [
+    {
+      "logicalId": "mcp-server",
+      "version": "2.0.4-alpha",
+      "reason": "alpha-prerelease"
+    },
+    {
+      "logicalId": "replay-protection",
+      "version": "1.0.0-alpha",
+      "reason": "alpha-prerelease"
+    }
+  ]
+}

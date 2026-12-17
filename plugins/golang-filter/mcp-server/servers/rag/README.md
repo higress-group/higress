@@ -1,6 +1,13 @@
 # Higress RAG MCP Server
 
-这是一个 Model Context Protocol (MCP) 服务器，提供知识管理和检索功能。
+Higress RAG MCP Server 提供知识管理和检索功能。**这是实验性功能，默认关闭，不建议用于生产环境。**
+
+如确需在生产环境启用，请使用 Higress 2.2.5 或更高版本，并落实以下访问限制。
+
+- 通过 HTTPS 提供 MCP 服务并配置 HTTP Basic 认证。用网关访问策略或网络策略将所有 RAG 入口限制为仅对有权读取、写入和删除该知识库的工作负载开放。即使服务只在集群内部可达，也要阻止其他租户访问。
+- 为 Milvus 启用独立认证，为 RAG 服务分配仅能操作目标集合的账号。将数据库的网络访问限制在 RAG 服务及获准的运维客户端范围内。
+
+Higress 2.1.8 至 2.2.4 的 RAG 服务缺少内置认证。升级前，如果无法将入口隔离到上述受信工作负载，请停用 RAG 路由。[安全公告 GHSA-wvrm-p9j5-gx8m](https://github.com/higress-group/higress/security/advisories/GHSA-wvrm-p9j5-gx8m)
 
 ## MCP 工具说明
 
@@ -70,6 +77,8 @@ Higress RAG MCP Server 提供以下工具，根据配置不同，可用工具也
 
 | 名称                         | 数据类型 | 填写要求 | 默认值 | 描述 |
 |----------------------------|----------|-----------|---------|--------|
+| **username**               | string | 必填 | - | 访问本 MCP Server 所需的 HTTP Basic 认证用户名（未配置则 Server 不会加载） |
+| **password**               | string | 必填 | - | 访问本 MCP Server 所需的 HTTP Basic 认证密码（未配置则 Server 不会加载） |
 | **rag**                    | object | 必填 | - | RAG系统基础配置 |
 | rag.splitter.provider      | string | 必填 | recursive | 分块器类型：recursive或nosplitter |
 | rag.splitter.chunk_size    | integer | 可选 | 500 | 块大小 |
@@ -110,7 +119,35 @@ Higress RAG MCP Server 提供以下工具，根据配置不同，可用工具也
 | vectordb.mapping.search.params | object | 可选 | - | 搜索参数（如 nprobe, ef_search 等）
 
 
+### 认证要求（必填）
+
+RAG MCP Server 提供 `create-chunks-from-text`、`delete-chunk` 等写入/删除工具，直接操作共享向量数据库。
+若不加认证，任何能访问该 MCP 端点的客户端都可以向知识库注入内容，形成**持久化的提示词注入（stored prompt injection）**风险，
+后续所有检索与 `chat` 回答都会被污染。因此本 Server 强制要求 HTTP Basic 认证：
+
+- `username` 与 `password` 均为**必填**项，由 mcp-server 网关过滤器在请求进入 MCP 处理逻辑之前统一校验；
+- 认证失败（缺失 `Authorization` 头、凭证错误、或使用非 Basic 方案）时直接返回 `401 Unauthorized`，
+  并带上 `WWW-Authenticate: Basic realm="MCP Server"`，请求体不会被解析，任何工具都不会执行；
+- **未配置凭证时采用 fail-closed 策略**：该 Server 不会被注册，对应的 MCP 端点不可用，
+  同时网关日志中会输出 `RAG server rejected config: missing username/password` 错误，便于排查。
+
+以下示例使用内部网关域名。将域名和用户名替换为部署值，按 curl 提示输入 MCP 密码。
+
+```bash
+curl --user '<MCP 用户名>' \
+  -X POST 'https://rag.internal.example.com/mcp-servers/rag' \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search-chunks","arguments":{"query":"hello"}}}'
+```
+
+MCP 客户端（如 CherryStudio、Claude Desktop）在配置该 Server 时，需填写 Basic Auth 的用户名与密码。
+
+> 注意：`username`/`password` 是访问本 MCP Server 的凭证，与 `vectordb.username`/`vectordb.password`
+> （连接 Milvus 数据库的凭证）是两个不同的配置项，请勿混用。
+
 ### higress-config 配置样例
+
+将 `rag.internal.example.com` 替换为内部网关域名，并单独配置访问策略限制调用方。域名匹配规则只决定请求路由。
 
 ```yaml
 apiVersion: v1
@@ -132,7 +169,7 @@ data:
       - path_rewrite_prefix: ""
         upstream_type: ""
         enable_path_rewrite: false
-        match_rule_domain: "*"
+        match_rule_domain: "rag.internal.example.com"
         match_rule_path: "/mcp-servers/rag"
         match_rule_type: "prefix"
       servers:
@@ -140,6 +177,9 @@ data:
         name: "rag"
         type: "rag"
         config:
+          # 必填：访问本 MCP Server 的 HTTP Basic 认证凭证，缺失则该 Server 不会加载
+          username: "<MCP 用户名>"
+          password: "<MCP 密码>"
           rag:
             splitter:
               provider: recursive
@@ -164,6 +204,8 @@ data:
             provider: milvus
             host: localhost
             port: 19530
+            username: "<Milvus 用户名>"
+            password: "<Milvus 密码>"
             database: default
             collection: test_rag
             mapping:
@@ -281,6 +323,8 @@ func TestRAGClient_Chat(t *testing.T) {
 
 ## Milvus 安装
 
+以下 Docker Compose 和 Attu 示例用于隔离的本地测试环境。启动前请检查 Compose 的端口映射，确保其他主机无法访问测试数据库或管理界面。
+
 ### Docker 配置
 配置 Docker Desktop 镜像加速器
 编辑 daemon.json 配置，加上镜像加速器，例如：
@@ -318,7 +362,7 @@ Creating milvus-standalone ... done
 Attu 是 Milvus 的可视化管理工具，用于查看和管理 Milvus 中的数据。
 
 ```
-docker run -p 8000:3000 -e MILVUS_URL=http://<本机 IP>:19530  zilliz/attu:v2.6
+docker run -p 127.0.0.1:8000:3000 -e MILVUS_URL=http://<本机 IP>:19530  zilliz/attu:v2.6
 Open your browser and navigate to http://localhost:8000
 ```
 
@@ -326,6 +370,8 @@ Open your browser and navigate to http://localhost:8000
 ## 如何对接已有的向量数据库
 
 ### 1. 基于 langchain + langchain-milvus 代码样例，用于生成测试向量数据库。
+
+本例中的本机地址和空 Milvus 令牌仅适用于隔离的测试库。
 
 ```python
 #!/usr/bin/env python3
@@ -822,6 +868,10 @@ langchain-milvus>=0.2.2
 ### 3. Higress RAG mcp server config 配置
 
 ```yaml
+# 必填：访问本 MCP Server 的 HTTP Basic 认证凭证，缺失则该 Server 不会加载
+username: "<MCP 用户名>"
+password: "<MCP 密码>"
+
 rag:
   splitter:
     provider: "nosplitter"
@@ -837,10 +887,12 @@ embedding:
   model: "text-embedding-v4"
   dimensions: 1024
 
-vector_db:
+vectordb:
   provider: "milvus"
   host: "localhost"
   port: 19530
+  username: "<Milvus 用户名>"
+  password: "<Milvus 密码>"
   database: "default"
   collection: "langchain_rag"
   mapping:
@@ -922,7 +974,7 @@ Higress RAG MCP 插件和 CherryStudio 集成，实现基于 RAG 的智能问答
 
 **配置步骤**：
 
-1. 在 CherryStudio 中配置 Higress RAG MCP 插件的 endpoint： `http://<higress-gateway>:<port>/mcp-servers/rag/sse`, 如下图：
+1. 在 CherryStudio 中将端点设为内部网关的 HTTPS 地址（例如 `https://rag.internal.example.com/mcp-servers/rag/sse`），并填写 MCP 的 Basic Auth 凭证。下图为本地测试示例。
 
 ![cherrystudio_config](./docs/cherrystudio_config.png)
 

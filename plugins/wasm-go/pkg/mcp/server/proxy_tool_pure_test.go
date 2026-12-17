@@ -15,13 +15,58 @@
 package server
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/alibaba/higress/plugins/wasm-go/pkg/mcp/consts"
+	"github.com/alibaba/higress/plugins/wasm-go/pkg/mcp/protocol"
+	"github.com/higress-group/wasm-go/pkg/iface"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type capturedRouteCall struct {
+	method  string
+	url     string
+	headers [][2]string
+	body    []byte
+}
+
+type proxyRouteTestContext struct {
+	*protocolTestHTTPContext
+	calls            []capturedRouteCall
+	routeError       error
+	beforeReturn     func()
+	responseCallback iface.RouteResponseCallback
+}
+
+func (c *proxyRouteTestContext) GetExecutionPhase() iface.HTTPExecutionPhase { return iface.DecodeData }
+
+func (c *proxyRouteTestContext) RouteCall(method, target string, headers [][2]string, body []byte, callback iface.RouteResponseCallback) error {
+	c.calls = append(c.calls, capturedRouteCall{method: method, url: target, headers: headers, body: append([]byte(nil), body...)})
+	c.responseCallback = callback
+	if c.beforeReturn != nil {
+		c.beforeReturn()
+	}
+	return c.routeError
+}
+
+func modernProxyTestContext(method string, raw []byte) *proxyRouteTestContext {
+	request := &protocol.RequestContext{
+		Era:     protocol.EraModern,
+		Version: protocol.Version20260728,
+		Envelope: protocol.Envelope{
+			Method: method,
+			Raw:    append([]byte(nil), raw...),
+		},
+	}
+	return &proxyRouteTestContext{protocolTestHTTPContext: &protocolTestHTTPContext{values: map[string]any{
+		consts.CtxProtocolRequest: request,
+		"mcp_proxy_server":        NewMcpProxyServer("proxy"),
+	}}}
+}
 
 // -----------------------------------------------------------------------------
 // NewMcpProtocolHandler
@@ -33,6 +78,117 @@ func TestNewMcpProtocolHandler(t *testing.T) {
 	assert.Equal(t, "http://backend.example/mcp", h.backendURL)
 	assert.Equal(t, 5000, h.timeout)
 	assert.Empty(t, h.sessionID, "fresh handler has no session id until Initialize runs")
+}
+
+func TestLegacyDownstreamToModernUpstreamIsRejectedBeforeRouteCall(t *testing.T) {
+	ctx := &proxyRouteTestContext{protocolTestHTTPContext: &protocolTestHTTPContext{values: map[string]any{}}}
+	h := NewMcpProtocolHandler("http://backend.example/mcp", 5000)
+	h.SetProtocolStrategy(ProtocolStrategyModern)
+	err := h.ForwardToolsList(ctx, nil, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "legacy downstream")
+	assert.Empty(t, ctx.calls)
+}
+
+func TestOutboundHeaderProfilesAreRequestScopedAndIsolated(t *testing.T) {
+	ctx := &protocolTestHTTPContext{values: map[string]any{CtxMcpProxyHeaders: [][2]string{
+		{"traceparent", "trace"},
+		{"Mcp-Param-Future", "opaque"},
+		{"Mcp-Param-Bad Name", "drop"},
+		{"Cookie", "drop"},
+	}}}
+	modern := baseOutboundHeaders(ctx, true, "tools/call", "echo", "downstream-session")
+	assert.Equal(t, "opaque", mustHeaderValue(t, modern, "Mcp-Param-Future"))
+	assert.Equal(t, "tools/call", mustHeaderValue(t, modern, protocol.HeaderMethod))
+	for _, forbidden := range []string{"Mcp-Param-Bad Name", "Mcp-Session-Id"} {
+		_, exists := findHeader(modern, forbidden)
+		assert.False(t, exists)
+	}
+
+	legacyInit := baseOutboundHeaders(ctx, false, "", "", "")
+	_, paramOnInit := findHeader(legacyInit, "Mcp-Param-Future")
+	assert.False(t, paramOnInit, "modern parameter headers must never reach legacy initialize")
+	legacyTool := baseOutboundHeaders(ctx, false, "tools/list", "", "legacy-session")
+	assert.Equal(t, "legacy-session", mustHeaderValue(t, legacyTool, "Mcp-Session-Id"))
+	_, paramOnLegacy := findHeader(legacyTool, "Mcp-Param-Future")
+	assert.False(t, paramOnLegacy)
+}
+
+func TestModernOutboundPreservesValidatedEncodedNameHeaderExactly(t *testing.T) {
+	const encodedName = "=?B?5bel5YW35ZCN?="
+	ctx := modernProxyTestContext("tools/call", []byte(`{}`))
+	request := ctx.GetContext(consts.CtxProtocolRequest).(*protocol.RequestContext)
+	request.Transport = protocol.Transport{
+		ProtocolVersion: string(protocol.Version20260728),
+		MCPMethod:       "tools/call",
+		MCPName:         encodedName,
+	}
+	headers := baseOutboundHeaders(ctx, true, "tools/call", encodedName, "")
+	assert.Equal(t, encodedName, mustHeaderValue(t, headers, protocol.HeaderName))
+}
+
+func TestProxyResultAdaptationPreservesModernOpaqueInputRequiredOnlySameEra(t *testing.T) {
+	ctx := modernProxyTestContext("tools/call", []byte(`{}`))
+	modernResult := map[string]any{
+		"resultType": "input_required",
+		"content":    []any{map[string]any{"type": "text", "text": "continue"}},
+		"opaque":     map[string]any{"future": true},
+	}
+	assert.Equal(t, modernResult, adaptProxyResult(ctx, true, modernResult), "same-era result must remain opaque")
+
+	legacyResult := map[string]any{"content": []any{}}
+	bridged := adaptProxyResult(ctx, false, legacyResult)
+	assert.Equal(t, resultTypeComplete, bridged["resultType"])
+	assert.NotContains(t, bridged, "input_required", "cross-era bridge must not synthesize input-required state")
+	assert.NotContains(t, legacyResult, "resultType", "legacy source result must not be mutated")
+}
+
+func TestUpstreamAuthHeadersPreserveOnlyChallenges(t *testing.T) {
+	headers := upstreamAuthHeaders([][2]string{
+		{"WWW-Authenticate", `Bearer realm="mcp"`},
+		{"Set-Cookie", "session=secret"},
+		{"Mcp-Session-Id", "secret-session"},
+		{"WWW-Authenticate", "Basic realm=legacy"},
+	})
+	assert.Equal(t, 2, countHeader(headers, "WWW-Authenticate"))
+	_, cookie := findHeader(headers, "Set-Cookie")
+	assert.False(t, cookie)
+	_, session := findHeader(headers, "Mcp-Session-Id")
+	assert.False(t, session)
+}
+
+func TestModernBridgeCancellationCleansRequestScopedSessionState(t *testing.T) {
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`)
+	transport := protocol.NewTransport("POST", "mcp.example.com", [][2]string{
+		{"Content-Type", "application/json"},
+		{"Accept", "application/json, text/event-stream"},
+		{protocol.HeaderProtocolVersion, string(protocol.Version20260728)},
+		{protocol.HeaderMethod, "tools/list"},
+	})
+	request, protocolErr := protocol.PrepareRequest(transport, body, func(method string) bool { return method == "tools/list" })
+	require.Nil(t, protocolErr)
+	ctx := &protocolTestHTTPContext{values: map[string]any{
+		consts.CtxProtocolRequest: request,
+		CtxMcpProxySessionID:      "request-session",
+		CtxMcpProxyInitialized:    true,
+		CtxMcpProxyHeaders:        [][2]string{{"traceparent", "trace"}},
+	}}
+	registerProxyCancellation(ctx)
+	require.NotNil(t, ctx.GetContext(CtxMcpProxyCancel))
+
+	request.Cancel()
+	assert.Equal(t, "request-session", ctx.GetContext(CtxMcpProxySessionID), "cancellation must not touch context maps on a foreign goroutine")
+	finishProxyRequest(ctx)
+	assert.Nil(t, ctx.GetContext(CtxMcpProxySessionID))
+	assert.Nil(t, ctx.GetContext(CtxMcpProxyInitialized))
+	assert.Nil(t, ctx.GetContext(CtxMcpProxyHeaders))
+}
+
+func mustHeaderValue(t *testing.T, headers [][2]string, name string) string {
+	t.Helper()
+	value, exists := findHeader(headers, name)
+	require.True(t, exists, "missing header %s in %#v", name, headers)
+	return value
 }
 
 // -----------------------------------------------------------------------------
@@ -54,6 +210,17 @@ func TestParseSSEResponse_TooLongLine(t *testing.T) {
 	assert.Contains(t, err.Error(), "32MB", "must surface the max-token overflow as a clear error")
 }
 
+// TestParseSSEResponse_CandidateCannotHideScannerError 验证回退候选不掩盖超长行，原格式仍不扫描尾部。
+func TestParseSSEResponse_CandidateCannotHideScannerError(t *testing.T) {
+	tail := strings.Repeat("x", 33*1024*1024)
+	out, err := parseSSEResponse([]byte("data:candidate\n" + tail))
+	require.ErrorContains(t, err, "SSE response line exceeds maximum token size (32MB)")
+	assert.Nil(t, out)
+	out, err = parseSSEResponse([]byte("data: original\n" + tail))
+	require.NoError(t, err)
+	assert.Equal(t, "original", string(out))
+}
+
 func TestParseSSEResponse_MultipleDataLinesReturnsFirst(t *testing.T) {
 	body := "data: first\n\ndata: second\n\n"
 	out, err := parseSSEResponse([]byte(body))
@@ -62,7 +229,7 @@ func TestParseSSEResponse_MultipleDataLinesReturnsFirst(t *testing.T) {
 }
 
 // -----------------------------------------------------------------------------
-// createInitializeRequest / createToolsListRequest / createToolsCallRequest
+// createInitializeRequest
 // -----------------------------------------------------------------------------
 
 func TestCreateInitializeRequest_StableShape(t *testing.T) {
@@ -86,67 +253,6 @@ func TestCreateInitializeRequest_StableShape(t *testing.T) {
 	assert.True(t, hasCaps)
 }
 
-func TestCreateToolsListRequest_NoCursor(t *testing.T) {
-	h := NewMcpProtocolHandler("http://backend.example/mcp", 5000)
-	req := h.createToolsListRequest(nil)
-
-	assert.Equal(t, "2.0", req["jsonrpc"])
-	assert.Equal(t, 2, req["id"])
-	assert.Equal(t, "tools/list", req["method"])
-
-	params, ok := req["params"].(map[string]interface{})
-	require.True(t, ok)
-	_, hasCursor := params["cursor"]
-	assert.False(t, hasCursor, "nil cursor must produce no cursor field")
-}
-
-func TestCreateToolsListRequest_EmptyStringCursor(t *testing.T) {
-	h := NewMcpProtocolHandler("http://backend.example/mcp", 5000)
-	empty := ""
-	req := h.createToolsListRequest(&empty)
-
-	params := req["params"].(map[string]interface{})
-	_, hasCursor := params["cursor"]
-	assert.False(t, hasCursor, "empty-string cursor is treated as absent")
-}
-
-func TestCreateToolsListRequest_WithCursor(t *testing.T) {
-	h := NewMcpProtocolHandler("http://backend.example/mcp", 5000)
-	c := "next-page"
-	req := h.createToolsListRequest(&c)
-
-	params := req["params"].(map[string]interface{})
-	assert.Equal(t, "next-page", params["cursor"])
-}
-
-func TestCreateToolsCallRequest_StableShape(t *testing.T) {
-	h := NewMcpProtocolHandler("http://backend.example/mcp", 5000)
-	args := map[string]interface{}{"q": "hello", "limit": 5}
-	req := h.createToolsCallRequest("search", args)
-
-	assert.Equal(t, "2.0", req["jsonrpc"])
-	assert.Equal(t, 3, req["id"])
-	assert.Equal(t, "tools/call", req["method"])
-
-	params, ok := req["params"].(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, "search", params["name"])
-	gotArgs, ok := params["arguments"].(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, "hello", gotArgs["q"])
-	assert.Equal(t, 5, gotArgs["limit"])
-}
-
-func TestCreateToolsCallRequest_NilArguments(t *testing.T) {
-	h := NewMcpProtocolHandler("http://backend.example/mcp", 5000)
-	req := h.createToolsCallRequest("noop", nil)
-	params := req["params"].(map[string]interface{})
-	assert.Equal(t, "noop", params["name"])
-	args, ok := params["arguments"]
-	require.True(t, ok)
-	assert.Nil(t, args)
-}
-
 // -----------------------------------------------------------------------------
 // ParseBackendResponse / IsBackendError — extra branches
 // -----------------------------------------------------------------------------
@@ -158,6 +264,15 @@ func TestParseBackendResponse_StringErrorField(t *testing.T) {
 	require.NotNil(t, resp)
 	assert.True(t, isErr)
 	assert.Equal(t, "jsonrpc_error", etype)
+}
+
+func TestParseBackendResponse_PreservesOpaqueIntegerPrecision(t *testing.T) {
+	response, isErr, _ := ParseBackendResponse([]byte(`{"jsonrpc":"2.0","id":1,"result":{"resultType":"input_required","requestState":900719925474099312345}}`))
+	require.False(t, isErr)
+	result := response["result"].(map[string]interface{})
+	state, ok := result["requestState"].(json.Number)
+	require.True(t, ok)
+	assert.Equal(t, "900719925474099312345", state.String())
 }
 
 func TestParseBackendResponse_NoResultNoError(t *testing.T) {

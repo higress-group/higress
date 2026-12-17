@@ -19,8 +19,10 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/alibaba/higress/v2/pkg/ingress/kube/mcpserver"
 	"github.com/alibaba/higress/v2/pkg/ingress/kube/util"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func Test_validMcpServer(t *testing.T) {
@@ -46,20 +48,18 @@ func Test_validMcpServer(t *testing.T) {
 		{
 			name: "enabled but no redis config",
 			mcp: &McpServer{
-				Enable:                true,
-				EnableUserLevelServer: false,
-				Redis:                 nil,
-				MatchList:             []*MatchRule{},
-				Servers:               []*SSEServer{},
+				Enable:    true,
+				Redis:     nil,
+				MatchList: []*MatchRule{},
+				Servers:   []*SSEServer{},
 			},
 			wantErr: nil,
 		},
 		{
 			name: "enabled but bad match_rule_type",
 			mcp: &McpServer{
-				Enable:                true,
-				EnableUserLevelServer: false,
-				Redis:                 nil,
+				Enable: true,
+				Redis:  nil,
 				MatchList: []*MatchRule{
 					{
 						MatchRuleDomain: "*",
@@ -74,9 +74,8 @@ func Test_validMcpServer(t *testing.T) {
 		{
 			name: "enabled but bad upstream_type",
 			mcp: &McpServer{
-				Enable:                true,
-				EnableUserLevelServer: false,
-				Redis:                 nil,
+				Enable: true,
+				Redis:  nil,
 				MatchList: []*MatchRule{
 					{
 						MatchRuleDomain: "*",
@@ -92,9 +91,8 @@ func Test_validMcpServer(t *testing.T) {
 		{
 			name: "enabled but path rewrite with unsupported upstream type",
 			mcp: &McpServer{
-				Enable:                true,
-				EnableUserLevelServer: false,
-				Redis:                 nil,
+				Enable: true,
+				Redis:  nil,
 				MatchList: []*MatchRule{
 					{
 						MatchRuleDomain:   "*",
@@ -108,17 +106,6 @@ func Test_validMcpServer(t *testing.T) {
 				Servers: []*SSEServer{},
 			},
 			wantErr: errors.New("path rewrite is only supported for SSE upstream type"),
-		},
-		{
-			name: "enabled with user level server but no redis config",
-			mcp: &McpServer{
-				Enable:                true,
-				EnableUserLevelServer: true,
-				Redis:                 nil,
-				MatchList:             []*MatchRule{},
-				Servers:               []*SSEServer{},
-			},
-			wantErr: errors.New("redis config cannot be empty when user level server is enabled"),
 		},
 		{
 			name: "redis config with password secret missing name",
@@ -147,8 +134,7 @@ func Test_validMcpServer(t *testing.T) {
 		{
 			name: "valid config with redis",
 			mcp: &McpServer{
-				Enable:                true,
-				EnableUserLevelServer: true,
+				Enable: true,
 				Redis: &RedisConfig{
 					Address:  "localhost:6379",
 					Username: "default",
@@ -567,19 +553,6 @@ func TestMcpServerController_ValidHigressConfig(t *testing.T) {
 			},
 			wantErr: nil,
 		},
-		{
-			name: "invalid config - user level server without redis",
-			higressConfig: &HigressConfig{
-				McpServer: &McpServer{
-					Enable:                true,
-					EnableUserLevelServer: true,
-					Redis:                 nil,
-					MatchList:             []*MatchRule{},
-					Servers:               []*SSEServer{},
-				},
-			},
-			wantErr: errors.New("redis config cannot be empty when user level server is enabled"),
-		},
 	}
 
 	for _, tt := range tests {
@@ -668,10 +641,8 @@ func TestMcpServerController_constructMcpSessionStruct(t *testing.T) {
 							"password": "",
 							"db": 0
 						},
-						"rate_limit": null,
 						"sse_path_suffix": "",
-						"match_list": [],
-						"enable_user_level_server": false
+						"match_list": []
 					}
 				}
 			}`,
@@ -708,12 +679,6 @@ func TestMcpServerController_constructMcpSessionStruct(t *testing.T) {
 						PathRewritePrefix: "/mcp",
 					},
 				},
-				EnableUserLevelServer: true,
-				Ratelimit: &MCPRatelimitConfig{
-					Limit:     100,
-					Window:    3600,
-					WhiteList: []string{"user1", "user2"},
-				},
 			},
 			wantJSON: `{
 				"@type": "type.googleapis.com/envoy.extensions.filters.http.golang.v3alpha.Config",
@@ -728,11 +693,6 @@ func TestMcpServerController_constructMcpSessionStruct(t *testing.T) {
 							"username": "user",
 							"password": "pass",
 							"db": 1
-						},
-						"rate_limit": {
-							"limit": 100,
-							"window": 3600,
-							"white_list": ["user1","user2"]
 						},
 						"sse_path_suffix": "/sse",
 						"match_list": [{
@@ -756,8 +716,7 @@ func TestMcpServerController_constructMcpSessionStruct(t *testing.T) {
 							"upstream_type": "sse",
 							"enable_path_rewrite": true,
 							"path_rewrite_prefix": "/mcp"
-						}],
-						"enable_user_level_server": true
+						}]
 					}
 				}
 			}`,
@@ -791,10 +750,8 @@ func TestMcpServerController_constructMcpSessionStruct(t *testing.T) {
 							"password": "${secret.test-namespace/redis-credentials.password}",
 							"db": 0
 						},
-						"rate_limit": null,
 						"sse_path_suffix": "",
-						"match_list": [],
-						"enable_user_level_server": false
+						"match_list": []
 					}
 				}
 			}`,
@@ -828,10 +785,8 @@ func TestMcpServerController_constructMcpSessionStruct(t *testing.T) {
 							"password": "${secret.other-ns/redis-credentials.password}",
 							"db": 0
 						},
-						"rate_limit": null,
 						"sse_path_suffix": "",
-						"match_list": [],
-						"enable_user_level_server": false
+						"match_list": []
 					}
 				}
 			}`,
@@ -841,12 +796,96 @@ func TestMcpServerController_constructMcpSessionStruct(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m := NewMcpServerController("test-namespace")
-			got := m.constructMcpSessionStruct(tt.mcp)
+			got, err := m.constructMcpSessionStruct(tt.mcp)
+			require.NoError(t, err)
 			// Normalize JSON strings for comparison
 			var gotJSON, wantJSON interface{}
 			json.Unmarshal([]byte(got), &gotJSON)
 			json.Unmarshal([]byte(tt.wantJSON), &wantJSON)
 			assert.Equal(t, wantJSON, gotJSON)
+		})
+	}
+}
+
+type staticMcpServerProvider struct {
+	servers []*mcpserver.McpServer
+}
+
+func (p *staticMcpServerProvider) GetMcpServers() []*mcpserver.McpServer {
+	return p.servers
+}
+
+func TestMcpServerController_constructMcpSessionStructProviderDomains(t *testing.T) {
+	tests := []struct {
+		name        string
+		domains     []string
+		wantDomains []string
+	}{
+		{
+			name:        "empty domains preserve existing rule",
+			wantDomains: []string{""},
+		},
+		{
+			name:        "single domain",
+			domains:     []string{"orders.example.com"},
+			wantDomains: []string{"orders.example.com"},
+		},
+		{
+			name:        "multiple domains",
+			domains:     []string{"orders.example.com", "orders-internal.example.com"},
+			wantDomains: []string{"orders.example.com", "orders-internal.example.com"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manualRule := &MatchRule{
+				MatchRuleDomain: "manual.example.com",
+				MatchRulePath:   "/manual",
+				MatchRuleType:   "exact",
+			}
+			mcp := NewDefaultMcpServer()
+			mcp.MatchList = []*MatchRule{manualRule}
+
+			controller := NewMcpServerController("test-namespace")
+			controller.RegisterMcpServerProvider(&staticMcpServerProvider{
+				servers: []*mcpserver.McpServer{
+					{
+						Name:              "orders",
+						Domains:           tt.domains,
+						PathMatchType:     "prefix",
+						PathMatchValue:    "/mcp",
+						UpstreamType:      "sse",
+						EnablePathRewrite: true,
+						PathRewritePrefix: "/upstream/mcp",
+					},
+				},
+			})
+
+			var config struct {
+				PluginConfig struct {
+					Value struct {
+						MatchList []*MatchRule `json:"match_list"`
+					} `json:"value"`
+				} `json:"plugin_config"`
+			}
+			rendered, err := controller.constructMcpSessionStruct(mcp)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal([]byte(rendered), &config))
+
+			wantRules := []*MatchRule{manualRule}
+			for _, domain := range tt.wantDomains {
+				wantRules = append(wantRules, &MatchRule{
+					ServerName:        "orders",
+					MatchRuleDomain:   domain,
+					MatchRulePath:     "/mcp",
+					MatchRuleType:     "prefix",
+					UpstreamType:      "sse",
+					EnablePathRewrite: true,
+					PathRewritePrefix: "/upstream/mcp",
+				})
+			}
+			assert.Equal(t, wantRules, config.PluginConfig.Value.MatchList)
 		})
 	}
 }
@@ -903,7 +942,8 @@ func TestMcpServerController_constructMcpServerStruct(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m := NewMcpServerController("test-namespace")
-			got := m.constructMcpServerStruct(tt.mcp)
+			got, err := m.constructMcpServerStruct(tt.mcp)
+			require.NoError(t, err)
 			// Normalize JSON strings for comparison
 			var gotJSON, wantJSON interface{}
 			json.Unmarshal([]byte(got), &gotJSON)

@@ -8,13 +8,13 @@ import (
 	"hash/fnv"
 	"math/rand"
 	"net/http"
-	"path"
 	"regexp"
 	"strconv"
 
 	"strings"
 
 	"github.com/alibaba/higress/plugins/wasm-go/extensions/ai-proxy/util"
+	"github.com/alibaba/higress/plugins/wasm-go/pkg/pathutil"
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm"
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/higress-group/wasm-go/pkg/log"
@@ -161,6 +161,7 @@ const (
 	providerTypeOpenRouter = "openrouter"
 	providerTypeLongcat    = "longcat"
 	providerTypeFireworks  = "fireworks"
+	providerTypeGaladriel  = "galadriel"
 	providerTypeVllm       = "vllm"
 	providerTypeGeneric    = "generic"
 	providerTypeKling      = "kling"
@@ -192,6 +193,17 @@ const (
 	ctxKeyReasoningContentPushed = "reasoningContentPushed"
 	ctxKeyHasContentDelta        = "hasContentDelta"
 	ctxKeyBufferedReasoning      = "bufferedReasoning"
+
+	// SSE framing keys: one per call site so coexisting framers on the same
+	// request never alias each other's retained tail.
+	ctxKeyClaudeSSEFraming        = "sseFraming/claude"
+	ctxKeyGeminiSSEFraming        = "sseFraming/gemini"
+	ctxKeySparkSSEFraming         = "sseFraming/spark"
+	ctxKeyMinimaxSSEFraming       = "sseFraming/minimax"
+	ctxKeyTritonSSEFraming        = "sseFraming/triton"
+	ctxKeyDifySSEFraming          = "sseFraming/dify"
+	ctxKeyHunyuanSSEFraming       = "sseFraming/hunyuan"
+	ctxKeyClaudeConvertSSEFraming = "sseFraming/claudeConvert"
 
 	objectChatCompletion      = "chat.completion"
 	objectChatCompletionChunk = "chat.completion.chunk"
@@ -256,6 +268,7 @@ var (
 		providerTypeOpenRouter: &openrouterProviderInitializer{},
 		providerTypeLongcat:    &longcatProviderInitializer{},
 		providerTypeFireworks:  &fireworksProviderInitializer{},
+		providerTypeGaladriel:  &galadrielProviderInitializer{},
 		providerTypeVllm:       &vllmProviderInitializer{},
 		providerTypeGeneric:    &genericProviderInitializer{},
 		providerTypeKling:      &klingProviderInitializer{},
@@ -327,6 +340,9 @@ type ProviderConfig struct {
 	// @Title zh-CN 失败请求重试
 	// @Description zh-CN 对失败的请求立即进行重试
 	retryOnFailure *retryOnFailure `required:"false" yaml:"retryOnFailure" json:"retryOnFailure"`
+	// @Title zh-CN 禁用流式使用统计
+	// @Description zh-CN 禁用后流式请求不会注入 stream_options.include_usage 字段。启用此选项后，流式请求的 token 使用统计将不可用，影响 ai-statistics/access-log 的 usage 字段。适用于不支持 stream_options 的旧版推理引擎（如 vLLM 0.4.3）。
+	disableStreamUsageStats bool `required:"false" yaml:"disableStreamUsageStats" json:"disableStreamUsageStats"`
 	// @Title zh-CN 推理内容处理方式
 	// @Description zh-CN 如何处理大模型服务返回的推理内容。目前支持以下取值：passthrough（正常输出推理内容）、ignore（不输出推理内容）、concat（将推理内容拼接在常规输出内容之前）。默认为 normal。仅支持通义千问服务。
 	reasoningContentMode string `required:"false" yaml:"reasoningContentMode" json:"reasoningContentMode"`
@@ -523,6 +539,10 @@ func (c *ProviderConfig) GetType() string {
 	return c.typ
 }
 
+func (c *ProviderConfig) IsStreamUsageStatsDisabled() bool {
+	return c.disableStreamUsageStats
+}
+
 func (c *ProviderConfig) GetProtocol() string {
 	return c.protocol
 }
@@ -706,6 +726,7 @@ func (c *ProviderConfig) FromJson(json gjson.Result) {
 	if retryOnFailureJson.Exists() {
 		c.retryOnFailure.FromJson(retryOnFailureJson)
 	}
+	c.disableStreamUsageStats = json.Get("disableStreamUsageStats").Bool()
 	c.difyApiUrl = json.Get("difyApiUrl").String()
 	c.botType = json.Get("botType").String()
 	c.inputVariable = json.Get("inputVariable").String()
@@ -933,6 +954,24 @@ func (c *ProviderConfig) applyProviderBasePath(path string) string {
 	return path
 }
 
+// prependBasePath puts c.basePath in front of the request path. The request path
+// carries the query string, so joining it whole would let dot segments hidden in
+// a query value resolve as path segments and escape basePath; pathutil.SafeJoin
+// joins the path portion only and rejects results outside basePath.
+//
+// The already-prefixed branch is validated as well: a path that starts with
+// basePath can still climb back out of it, and returning it untouched would skip
+// every check.
+func (c *ProviderConfig) prependBasePath(currentPath string) (string, error) {
+	if strings.HasPrefix(currentPath, c.basePath) {
+		if err := pathutil.ValidateWithin(c.basePath, currentPath); err != nil {
+			return "", err
+		}
+		return currentPath, nil
+	}
+	return pathutil.SafeJoin(c.basePath, currentPath)
+}
+
 func (c *ProviderConfig) parseRequestAndMapModel(ctx wrapper.HttpContext, request interface{}, body []byte) error {
 	switch req := request.(type) {
 	case *chatCompletionRequest:
@@ -1025,7 +1064,7 @@ func doGetMappedModel(model string, modelMapping map[string]string) string {
 	}
 
 	if v, ok := modelMapping[model]; ok {
-		log.Debugf("model [%s] is mapped to [%s] explictly", model, v)
+		log.Debugf("model [%s] is mapped to [%s] explicitly", model, v)
 		return v
 	}
 
@@ -1231,6 +1270,7 @@ func (c *ProviderConfig) handleRequestBody(
 		converter := &ClaudeToOpenAIConverter{}
 		body, err = converter.ConvertClaudeRequestToOpenAIWithOptions(body, ClaudeToOpenAIConvertOptions{
 			PreserveMessageReasoningContent: c.supportsMessageReasoningContent(),
+			DisableStreamUsageStats:          c.disableStreamUsageStats,
 		})
 		if err != nil {
 			return types.ActionContinue, fmt.Errorf("failed to convert claude request to openai: %v", err)
@@ -1374,8 +1414,15 @@ func (c *ProviderConfig) handleRequestHeaders(provider Provider, ctx wrapper.Htt
 		headers.Set(":path", removePrefixPath)
 	}
 
-	if c.basePath != "" && c.basePathHandling == basePathHandlingPrepend && !strings.HasPrefix(headers.Get(":path"), c.basePath) {
-		headers.Set(":path", path.Join(c.basePath, headers.Get(":path")))
+	if c.basePath != "" && c.basePathHandling == basePathHandlingPrepend {
+		prependedPath, err := c.prependBasePath(headers.Get(":path"))
+		if err != nil {
+			log.Errorf("rejecting request path %q for basePath %q: %v", headers.Get(":path"), c.basePath, err)
+			_ = proxywasm.SendHttpResponseWithDetail(http.StatusBadRequest, "ai-proxy.path_traversal",
+				util.CreateHeaders(util.HeaderContentType, util.MimeTypeTextPlain), []byte("invalid request path"), -1)
+			return
+		}
+		headers.Set(":path", prependedPath)
 	}
 
 	// Apply providerBasePath if configured

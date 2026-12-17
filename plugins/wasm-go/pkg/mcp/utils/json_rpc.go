@@ -15,8 +15,10 @@
 package utils
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm"
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
@@ -24,6 +26,8 @@ import (
 	"github.com/tidwall/sjson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/alibaba/higress/plugins/wasm-go/pkg/mcp/consts"
+	"github.com/alibaba/higress/plugins/wasm-go/pkg/mcp/protocol"
 	"github.com/higress-group/wasm-go/pkg/iface"
 	"github.com/higress-group/wasm-go/pkg/log"
 	pb "github.com/higress-group/wasm-go/pkg/protos"
@@ -31,12 +35,16 @@ import (
 )
 
 const (
-	CtxJsonRpcID = "jsonRpcID"
-	CtxNeedPause = "needPause" // Context key to signal if the handler needs to pause
-	JError       = "error"
-	JCode        = "code"
-	JMessage     = "message"
-	JResult      = "result"
+	CtxJsonRpcID              = "jsonRpcID"
+	CtxJsonRpcClientID        = "jsonRpcClientID"
+	CtxNeedPause              = "needPause" // Context key to signal if the handler needs to pause
+	CtxJsonRpcNotification    = "jsonRpcNotification"
+	CtxJsonRpcResponded       = "jsonRpcResponded"
+	CtxJsonRpcResponsePending = "jsonRpcResponsePending" // An asynchronous handler owns the response after main-route continuation.
+	JError                    = "error"
+	JCode                     = "code"
+	JMessage                  = "message"
+	JResult                   = "result"
 
 	ErrParseError     = -32700
 	ErrInvalidRequest = -32600
@@ -74,7 +82,48 @@ type JsonRpcMethodHandler func(context wrapper.HttpContext, id JsonRpcID, params
 
 type MethodHandlers map[string]JsonRpcMethodHandler
 
+// CtxRoutedProxyResponse marks replacement of an upstream MCP response. Only
+// selected response headers may survive the bridge, just as with local replies.
+const CtxRoutedProxyResponse = "mcp_routed_proxy_response"
+
+// CtxBusinessResponseHeaders carries only explicitly retained HTTP business
+// headers across response replacement; control, discovery and SSE do not set it.
+const CtxBusinessResponseHeaders = "mcp_business_response_headers"
+
+// WriteHTTPResponse writes a response in either a request or response callback.
+func WriteHTTPResponse(ctx wrapper.HttpContext, code uint32, detail string, headers [][2]string, body []byte) {
+	makeHttpResponse(ctx, code, detail, headers, body)
+}
+
+// WriteJsonRpcResponse restores request-owned client identity even when the
+// upstream operation used a different correlation ID or a Legacy default.
+func WriteJsonRpcResponse(ctx wrapper.HttpContext, code uint32, detail string, headers [][2]string, body []byte) {
+	if isNotification(ctx) {
+		// HTTP authentication failures retain their status/challenge exception,
+		// while notifications still suppress the JSON-RPC response envelope.
+		if code == 401 || code == 403 {
+			makeHttpResponse(ctx, code, detail, headers, nil)
+			return
+		}
+		acknowledgeNotification(ctx)
+		return
+	}
+	id, hasLegacyID := ctx.GetContext(CtxJsonRpcID).(JsonRpcID)
+	_, hasClientID := ctx.GetContext(CtxJsonRpcClientID).(protocol.ID)
+	if hasLegacyID || hasClientID {
+		body, _ = sjson.SetRawBytes(body, "id", ClientResponseID(ctx, id))
+	}
+	makeHttpResponse(ctx, code, detail, headers, body)
+}
+
 func makeHttpResponse(ctx wrapper.HttpContext, code uint32, debugInfo string, headers [][2]string, body []byte) {
+	ctx.SetContext(CtxJsonRpcResponded, true)
+	ctx.SetContext(CtxJsonRpcResponsePending, false)
+	if !isNotification(ctx) {
+		if retained, ok := ctx.GetContext(CtxBusinessResponseHeaders).([][2]string); ok && len(retained) > 0 {
+			headers = append(append([][2]string(nil), headers...), retained...)
+		}
+	}
 	phase := ctx.GetExecutionPhase()
 	if phase < iface.EncodeHeader {
 		proxywasm.SendHttpResponseWithDetail(code, debugInfo, headers, body, -1)
@@ -83,10 +132,23 @@ func makeHttpResponse(ctx wrapper.HttpContext, code uint32, debugInfo string, he
 	if debugInfo != "" {
 		log.Infof("response detail info:%s", debugInfo)
 	}
+	routed, _ := ctx.GetContext(CtxRoutedProxyResponse).(bool)
+	if routed {
+		upstream, _ := proxywasm.GetHttpResponseHeaders()
+		for _, header := range upstream {
+			if !strings.HasPrefix(header[0], ":") {
+				proxywasm.RemoveHttpResponseHeader(header[0])
+			}
+		}
+	}
 	proxywasm.RemoveHttpResponseHeader("content-length")
 	proxywasm.ReplaceHttpResponseHeader(":status", strconv.Itoa(int(code)))
 	for _, kv := range headers {
-		proxywasm.ReplaceHttpResponseHeader(kv[0], kv[1])
+		if routed {
+			proxywasm.AddHttpResponseHeader(kv[0], kv[1])
+		} else {
+			proxywasm.ReplaceHttpResponseHeader(kv[0], kv[1])
+		}
 	}
 	if phase == iface.EncodeData {
 		proxywasm.ReplaceHttpResponseBody(body)
@@ -108,18 +170,46 @@ func makeHttpResponse(ctx wrapper.HttpContext, code uint32, debugInfo string, he
 
 func sendJsonRpcResponse(ctx wrapper.HttpContext, id JsonRpcID, extras map[string]any, debugInfo string) {
 	body := []byte(`{"jsonrpc": "2.0"}`)
-	if id.IsString {
-		body, _ = sjson.SetBytes(body, "id", id.StringValue)
-	} else {
-		body, _ = sjson.SetBytes(body, "id", id.IntValue)
-	}
+	body, _ = sjson.SetRawBytes(body, "id", ClientResponseID(ctx, id))
 	for key, value := range extras {
 		body, _ = sjson.SetBytes(body, key, value)
 	}
 	makeHttpResponse(ctx, 200, debugInfo, [][2]string{{"Content-Type", "application/json; charset=utf-8"}}, body)
 }
 
+// ClientResponseID supplies the original client token independently of legacy
+// handler IDs and proxy correlation IDs. A missing Legacy ID uses its handler's
+// historical fallback; Modern notification suppression is handled separately.
+func ClientResponseID(ctx wrapper.HttpContext, fallback JsonRpcID) json.RawMessage {
+	if id, ok := ctx.GetContext(CtxJsonRpcClientID).(protocol.ID); ok && id.IsPresent() {
+		return id.Raw()
+	}
+	if fallback.IsString {
+		raw, _ := json.Marshal(fallback.StringValue)
+		return raw
+	}
+	return json.RawMessage(strconv.FormatInt(fallback.IntValue, 10))
+}
+
+func captureClientID(ctx wrapper.HttpContext, result gjson.Result) {
+	id, _ := protocol.ParseID(json.RawMessage(result.Raw))
+	ctx.SetContext(CtxJsonRpcClientID, id)
+}
+
+func acknowledgeNotification(ctx wrapper.HttpContext) {
+	makeHttpResponse(ctx, 202, "json_rpc_notification_ack", nil, nil)
+}
+
+func isNotification(ctx wrapper.HttpContext) bool {
+	notification, _ := ctx.GetContext(CtxJsonRpcNotification).(bool)
+	return notification
+}
+
 func OnJsonRpcResponseSuccess(ctx wrapper.HttpContext, result map[string]any, debugInfo ...string) {
+	if isNotification(ctx) {
+		acknowledgeNotification(ctx)
+		return
+	}
 	var (
 		id JsonRpcID
 		ok bool
@@ -137,6 +227,10 @@ func OnJsonRpcResponseSuccess(ctx wrapper.HttpContext, result map[string]any, de
 }
 
 func OnJsonRpcResponseError(ctx wrapper.HttpContext, err error, errorCode int, debugInfo ...string) {
+	if isNotification(ctx) {
+		acknowledgeNotification(ctx)
+		return
+	}
 	var (
 		id JsonRpcID
 		ok bool
@@ -157,7 +251,11 @@ func OnJsonRpcResponseError(ctx wrapper.HttpContext, err error, errorCode int, d
 }
 
 func HandleJsonRpcMethod(ctx wrapper.HttpContext, body []byte, handles MethodHandlers) types.Action {
+	ctx.SetContext(CtxJsonRpcNotification, false)
+	ctx.SetContext(CtxJsonRpcResponded, false)
+	ctx.SetContext(CtxJsonRpcResponsePending, false)
 	idResult := gjson.GetBytes(body, "id")
+	captureClientID(ctx, idResult)
 	id := NewJsonRpcIDFromGjson(idResult)
 	ctx.SetContext(CtxJsonRpcID, id)
 	method := gjson.GetBytes(body, "method").String()
@@ -189,8 +287,67 @@ func HandleJsonRpcMethod(ctx wrapper.HttpContext, body []byte, handles MethodHan
 	return types.ActionContinue
 }
 
+// HandleModernJsonRpcMethod adapts a fully validated modern request to the
+// existing handler contract. It never reparses identity fields and suppresses
+// JSON-RPC response envelopes for notifications.
+func HandleModernJsonRpcMethod(ctx wrapper.HttpContext, request *protocol.RequestContext, handles MethodHandlers) types.Action {
+	id := NewJsonRpcIDFromGjson(gjson.ParseBytes(request.Envelope.ID.Raw()))
+	ctx.SetContext(CtxJsonRpcClientID, request.Envelope.ID)
+	ctx.SetContext(CtxJsonRpcID, id)
+	ctx.SetContext(CtxJsonRpcNotification, request.Envelope.Notification)
+	ctx.SetContext(CtxJsonRpcResponded, false)
+	ctx.SetContext(CtxJsonRpcResponsePending, false)
+	ctx.SetContext(CtxNeedPause, false)
+
+	handle := handles[request.Envelope.Method]
+	if handle == nil {
+		SendProtocolError(ctx, request.Envelope.ID, protocol.MethodNotFound(), "mcp_modern_method_not_found")
+		return types.ActionContinue
+	}
+	params := gjson.ParseBytes(request.Envelope.Params)
+	log.Debugf("modern JSON-RPC method[%s] passed protocol validation", request.Envelope.Method)
+	if err := handle(ctx, id, params); err != nil {
+		OnJsonRpcResponseError(ctx, err, ErrInvalidRequest)
+		return types.ActionContinue
+	}
+	if needPause, _ := ctx.GetContext(CtxNeedPause).(bool); needPause {
+		return types.ActionPause
+	}
+	if request.Envelope.Notification {
+		responded, _ := ctx.GetContext(CtxJsonRpcResponded).(bool)
+		pending, _ := ctx.GetContext(CtxJsonRpcResponsePending).(bool)
+		if !responded && !pending {
+			acknowledgeNotification(ctx)
+		}
+	}
+	return types.ActionContinue
+}
+
+// SendProtocolError emits the typed modern HTTP/JSON-RPC error mapping.
+func SendProtocolError(ctx wrapper.HttpContext, id protocol.ID, protocolError *protocol.Error, debugInfo string) {
+	if isNotification(ctx) {
+		acknowledgeNotification(ctx)
+		return
+	}
+	makeHttpResponse(
+		ctx,
+		protocolError.HTTPStatus,
+		debugInfo,
+		[][2]string{{"Content-Type", "application/json; charset=utf-8"}},
+		protocol.MarshalErrorResponse(id, protocolError),
+	)
+}
+
+// IsModernRequest reports whether the current handler runs behind the strict
+// modern protocol boundary.
+func IsModernRequest(ctx wrapper.HttpContext) bool {
+	request, ok := ctx.GetContext(consts.CtxProtocolRequest).(*protocol.RequestContext)
+	return ok && request != nil && request.Era == protocol.EraModern
+}
+
 func HandleJsonRpcRequest(ctx wrapper.HttpContext, body []byte, handle JsonRpcRequestHandler) types.Action {
 	idResult := gjson.GetBytes(body, "id")
+	captureClientID(ctx, idResult)
 	id := NewJsonRpcIDFromGjson(idResult)
 	ctx.SetContext(CtxJsonRpcID, id)
 	method := gjson.GetBytes(body, "method").String()

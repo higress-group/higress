@@ -1053,6 +1053,7 @@ func (c *controller) storeBackendTrafficPolicy(wrapper *common.WrapperConfig, ba
 			portNumber := dest.Destination.GetPort().GetNumber()
 			serviceKey := common.CreateMcpServiceKey(dest.Destination.Host, int32(portNumber))
 			if _, exist := store[serviceKey]; !exist {
+				wrapperConfig := common.WrapperConfigForMcpDestination(wrapper, dest)
 				if serviceKey.Port != 0 {
 					store[serviceKey] = &common.WrapperTrafficPolicy{
 						PortTrafficPolicy: &networking.TrafficPolicy_PortTrafficPolicy{
@@ -1060,12 +1061,12 @@ func (c *controller) storeBackendTrafficPolicy(wrapper *common.WrapperConfig, ba
 								Number: uint32(serviceKey.Port),
 							},
 						},
-						WrapperConfig: wrapper,
+						WrapperConfig: wrapperConfig,
 					}
 				} else {
 					store[serviceKey] = &common.WrapperTrafficPolicy{
 						TrafficPolicy: &networking.TrafficPolicy{},
-						WrapperConfig: wrapper,
+						WrapperConfig: wrapperConfig,
 					}
 				}
 			}
@@ -1504,12 +1505,21 @@ func createRuleKey(annots map[string]string, hostAndPath string) string {
 	// headers && params
 	for k, val := range annots {
 		if idx := strings.Index(k, annotations.MatchHeader); idx != -1 {
+			if idx < start || idx+len(annotations.MatchHeader)+1 > len(k) {
+				continue
+			}
 			key := k[start:idx] + k[idx+len(annotations.MatchHeader)+1:]
 			headers = append(headers, [2]string{key, val})
 		} else if idx := strings.Index(k, annotations.MatchPseudoHeader); idx != -1 {
+			if idx < start || idx+len(annotations.MatchPseudoHeader)+1 > len(k) {
+				continue
+			}
 			key := k[start:idx] + ":" + k[idx+len(annotations.MatchPseudoHeader)+1:]
 			headers = append(headers, [2]string{key, val})
 		} else if idx := strings.Index(k, annotations.MatchQuery); idx != -1 {
+			if idx < start || idx+len(annotations.MatchQuery)+1 > len(k) {
+				continue
+			}
 			key := k[start:idx] + k[idx+len(annotations.MatchQuery)+1:]
 			params = append(params, [2]string{key, val})
 		}

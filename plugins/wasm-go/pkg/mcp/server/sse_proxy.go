@@ -24,9 +24,9 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/alibaba/higress/plugins/wasm-go/pkg/mcp/utils"
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm"
 	"github.com/higress-group/wasm-go/pkg/log"
-	"github.com/alibaba/higress/plugins/wasm-go/pkg/mcp/utils"
 	"github.com/higress-group/wasm-go/pkg/wrapper"
 	"github.com/tidwall/gjson"
 )
@@ -41,89 +41,93 @@ const (
 	CtxSSEProxyRequestID   = "sse_proxy_request_id"
 	CtxSSEProxyFirstChunk  = "sse_proxy_first_chunk"
 	CtxSSEProxyJsonRpcID   = "sse_proxy_jsonrpc_id"
+	CtxSSEProxyPrepared    = "sse_proxy_prepared"
 
 	// SSE proxy state values
 	SSEStateWaitingEndpoint   = "waiting_endpoint"
 	SSEStateWaitingInitResp   = "waiting_init_resp"
 	SSEStateWaitingNotifyResp = "waiting_notify_resp"
 	SSEStateWaitingToolResp   = "waiting_tool_resp"
+	SSEStateComplete          = "complete"
 
 	// Buffer size limit: 100MB
 	MaxSSEBufferSize = 100 * 1024 * 1024
 )
 
-// injectSSEResponseSuccess injects a successful JSON-RPC response in streaming response body phase
-func injectSSEResponseSuccess(ctx wrapper.HttpContext, result map[string]any) {
-	// Get JSON-RPC ID from context
-	jsonRpcIDRaw := ctx.GetContext(CtxSSEProxyJsonRpcID)
-	if jsonRpcIDRaw == nil {
+// SSE responses keep the existing streaming injection mechanism. Only the
+// response identity and notification decision are shared with other transports.
+func injectSSEResponse(ctx wrapper.HttpContext, extras map[string]any) {
+	id, ok := ctx.GetContext(CtxSSEProxyJsonRpcID).(utils.JsonRpcID)
+	if !ok {
 		log.Errorf("JSON-RPC ID not found in context for SSE response")
 		return
 	}
-	jsonRpcID := jsonRpcIDRaw.(utils.JsonRpcID)
-
-	var body []byte
-	var err error
-	if jsonRpcID.IsString {
-		body, err = json.Marshal(map[string]interface{}{
-			"jsonrpc": "2.0",
-			"id":      jsonRpcID.StringValue,
-			"result":  result,
-		})
-	} else {
-		body, err = json.Marshal(map[string]interface{}{
-			"jsonrpc": "2.0",
-			"id":      jsonRpcID.IntValue,
-			"result":  result,
-		})
+	if exchange, ok := ctx.GetContext(CtxMcpProxyCancel).(*proxyExchange); ok {
+		exchange.mu.Lock()
+		if exchange.cancelled && !exchange.closed {
+			exchange.mu.Unlock()
+			finishSSERequest(ctx)
+			return
+		}
+		if exchange.closed || exchange.responding {
+			exchange.mu.Unlock()
+			return
+		}
+		exchange.responding = true
+		exchange.mu.Unlock()
 	}
-
+	response := map[string]any{"jsonrpc": "2.0", "id": utils.ClientResponseID(ctx, id)}
+	for key, value := range extras {
+		response[key] = value
+	}
+	body, err := json.Marshal(response)
 	if err != nil {
-		log.Errorf("Failed to marshal JSON-RPC success response: %v", err)
+		log.Errorf("Failed to marshal SSE JSON-RPC response")
 		return
 	}
-
+	if notification, _ := ctx.GetContext(utils.CtxJsonRpcNotification).(bool); notification {
+		body = nil
+		status, _ := proxywasm.GetHttpResponseHeader(":status")
+		if status != "401" && status != "403" {
+			proxywasm.ReplaceHttpResponseHeader(":status", "202")
+		}
+	}
+	ctx.SetContext(utils.CtxJsonRpcResponded, true)
 	proxywasm.InjectEncodedDataToFilterChain(body, true)
+	finishSSERequest(ctx)
 }
 
-// injectSSEResponseError injects an error JSON-RPC response in streaming response body phase
+func injectSSEResponseSuccess(ctx wrapper.HttpContext, result map[string]any) {
+	injectSSEResponse(ctx, map[string]any{"result": adaptProxyResult(ctx, false, result)})
+}
+
 func injectSSEResponseError(ctx wrapper.HttpContext, err error, errorCode int) {
-	// Get JSON-RPC ID from context
-	jsonRpcIDRaw := ctx.GetContext(CtxSSEProxyJsonRpcID)
-	if jsonRpcIDRaw == nil {
-		log.Errorf("JSON-RPC ID not found in context for SSE error response")
-		return
+	if err == nil {
+		err = errors.New("internal error")
 	}
-	jsonRpcID := jsonRpcIDRaw.(utils.JsonRpcID)
+	injectSSEResponse(ctx, map[string]any{"error": map[string]any{"code": errorCode, "message": err.Error()}})
+}
 
-	var body []byte
-	var marshalErr error
-	if jsonRpcID.IsString {
-		body, marshalErr = json.Marshal(map[string]interface{}{
-			"jsonrpc": "2.0",
-			"id":      jsonRpcID.StringValue,
-			"error": map[string]interface{}{
-				"code":    errorCode,
-				"message": err.Error(),
-			},
-		})
-	} else {
-		body, marshalErr = json.Marshal(map[string]interface{}{
-			"jsonrpc": "2.0",
-			"id":      jsonRpcID.IntValue,
-			"error": map[string]interface{}{
-				"code":    errorCode,
-				"message": err.Error(),
-			},
-		})
+func finishSSERequest(ctx wrapper.HttpContext) {
+	finishProxyRequest(ctx)
+	// Keep a stream-local terminal marker so later chunks are discarded rather
+	// than exposed as raw SSE after the other request-owned state is cleared.
+	ctx.SetContext(CtxSSEProxyState, SSEStateComplete)
+}
+
+func handleSSEUpstreamAuthFailure(ctx wrapper.HttpContext, statusCode int, responseHeaders [][2]string) bool {
+	if statusCode != http.StatusUnauthorized && statusCode != http.StatusForbidden {
+		return false
 	}
-
-	if marshalErr != nil {
-		log.Errorf("Failed to marshal JSON-RPC error response: %v", marshalErr)
-		return
+	proxywasm.ReplaceHttpResponseHeader(":status", fmt.Sprintf("%d", statusCode))
+	proxywasm.RemoveHttpResponseHeader("WWW-Authenticate")
+	for _, header := range responseHeaders {
+		if strings.EqualFold(header[0], "WWW-Authenticate") && !strings.ContainsAny(header[1], "\r\n") {
+			proxywasm.AddHttpResponseHeader("WWW-Authenticate", header[1])
+		}
 	}
-
-	proxywasm.InjectEncodedDataToFilterChain(body, true)
+	injectSSEResponseError(ctx, errors.New("upstream authorization failed"), utils.ErrInternalError)
+	return true
 }
 
 // SSEMessage represents a parsed SSE message
@@ -211,7 +215,7 @@ func ExtractEndpointURL(endpointData string, baseURL string) (string, error) {
 	// endpointData is a path
 	parsedBase, err := url.Parse(baseURL)
 	if err != nil {
-		return "", fmt.Errorf("failed to parse base URL: %v", err)
+		return "", errors.New("failed to parse base URL")
 	}
 
 	// Case 2: baseURL has scheme and host, combine them
@@ -229,22 +233,88 @@ func ExtractEndpointURL(endpointData string, baseURL string) (string, error) {
 	return endpointData, nil
 }
 
+func prepareSSEUpstreamRequest(server *McpProxyServer, authInfo *ProxyAuthInfo, headers *[][2]string, targetURL string) (string, error) {
+	if authInfo == nil {
+		return targetURL, nil
+	}
+	var authHeaders [][2]string
+	if authInfo.SecuritySchemeID != "" {
+		modifiedURL, err := applyProxyAuthenticationForSSE(server, authInfo.SecuritySchemeID, authInfo.PassthroughCredential, &authHeaders, targetURL)
+		if err != nil {
+			return "", fmt.Errorf("failed to apply proxy authentication: %v", err)
+		}
+		targetURL = modifiedURL
+	} else if authInfo.ForwardAuthorization != "" {
+		if strings.ContainsAny(authInfo.ForwardAuthorization, "\r\n") {
+			return "", errors.New("invalid forwarded authorization header")
+		}
+		authHeaders = append(authHeaders, [2]string{"Authorization", authInfo.ForwardAuthorization})
+	}
+	for _, header := range authHeaders {
+		if proxyAuthHeaderConflicts(strings.ToLower(header[0])) {
+			return "", errors.New("upstream authentication conflicts with MCP protocol headers")
+		}
+		ensureHeader(headers, header[0], header[1])
+	}
+	return targetURL, nil
+}
+
+// SSE POSTs retain the original route cluster while the old endpoint URL rules
+// choose Authority/path/query. No endpoint-domain DNS client is introduced.
+func postSSEUpstream(ctx wrapper.HttpContext, targetURL string, headers [][2]string, body []byte, callback func(int, [][2]string, []byte)) error {
+	prepared, ok := ctx.GetContext(CtxSSEProxyPrepared).(*PreparedProxyRequest)
+	if !ok {
+		return errors.New("missing SSE proxy request")
+	}
+	target, err := resolveProxyTarget(targetURL)
+	if err != nil {
+		return err
+	}
+	target.cluster = prepared.target.cluster
+	exchange, _ := ctx.GetContext(CtxMcpProxyCancel).(*proxyExchange)
+	if exchange == nil {
+		return errors.New("missing SSE proxy exchange")
+	}
+	exchange.mu.Lock()
+	closed, cancelled := exchange.closed, exchange.cancelled
+	exchange.mu.Unlock()
+	if closed {
+		return nil
+	}
+	if cancelled {
+		finishSSERequest(ctx)
+		return nil
+	}
+	completed := false
+	return dispatchPreparedMCP(target, prepared.timeout, headers, body, 0, func(response autoHTTPResponse) {
+		exchange.mu.Lock()
+		closed, cancelled, duplicate := exchange.closed, exchange.cancelled, completed
+		completed = true
+		exchange.mu.Unlock()
+		if closed || duplicate {
+			return
+		}
+		if cancelled {
+			finishSSERequest(ctx)
+			return
+		}
+		if response.status == 0 {
+			response.status = http.StatusBadGateway
+		}
+		callback(response.status, response.headers, response.body)
+	})
+}
+
 // sendSSEInitialize sends the initialize request for SSE protocol
 func sendSSEInitialize(ctx wrapper.HttpContext, endpointURL string, authInfo *ProxyAuthInfo, proxyServer *McpProxyServer) error {
-	initRequest := map[string]interface{}{
+	initRequest := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
 		"method":  "initialize",
-		"params": map[string]interface{}{
+		"params": map[string]any{
 			"protocolVersion": "2025-03-26",
-			"capabilities": map[string]interface{}{
-				"roots": map[string]interface{}{
-					"listChanged": true,
-				},
-				"sampling":    map[string]interface{}{},
-				"elicitation": map[string]interface{}{},
-			},
-			"clientInfo": map[string]interface{}{
+			"capabilities":    map[string]any{},
+			"clientInfo": map[string]any{
 				"name":    "Higress-mcp-proxy",
 				"title":   "Higress MCP Proxy",
 				"version": "1.0.0",
@@ -262,16 +332,12 @@ func sendSSEInitialize(ctx wrapper.HttpContext, endpointURL string, authInfo *Pr
 
 	// Override required headers for SSE initialize
 	ensureHeader(&finalHeaders, "Content-Type", "application/json")
+	ensureHeader(&finalHeaders, "Accept", "application/json,text/event-stream")
 
-	// Apply authentication to headers and URL
-	finalURL := endpointURL
-	if authInfo != nil && authInfo.SecuritySchemeID != "" {
-		modifiedURL, err := applyProxyAuthenticationForSSE(proxyServer, authInfo.SecuritySchemeID, authInfo.PassthroughCredential, &finalHeaders, endpointURL)
-		if err != nil {
-			log.Errorf("Failed to apply authentication for SSE initialize: %v", err)
-		} else {
-			finalURL = modifiedURL
-		}
+	// Apply the existing credential policy to the endpoint-selected URL.
+	finalURL, err := prepareSSEUpstreamRequest(proxyServer, authInfo, &finalHeaders, endpointURL)
+	if err != nil {
+		return err
 	}
 
 	// Note: headers are already copied from the current request (which has server-level headers applied)
@@ -279,18 +345,14 @@ func sendSSEInitialize(ctx wrapper.HttpContext, endpointURL string, authInfo *Pr
 
 	// Store state for tracking
 	ctx.SetContext(CtxSSEProxyState, SSEStateWaitingInitResp)
-	ctx.SetContext(CtxSSEProxyRequestID, 1)
+	ctx.SetContext(CtxSSEProxyRequestID, json.RawMessage(`1`))
 
-	// Use RouteCluster client to send initialize request
-	client := wrapper.NewClusterClient(wrapper.RouteCluster{})
-	timeout := uint32(proxyServer.GetTimeout())
-	if timeout == 0 {
-		timeout = 5000 // Default 5 seconds
-	}
-
-	return client.Post(finalURL, finalHeaders, requestBody, func(statusCode int, responseHeaders http.Header, responseBody []byte) {
+	return postSSEUpstream(ctx, finalURL, finalHeaders, requestBody, func(statusCode int, responseHeaders [][2]string, responseBody []byte) {
+		if handleSSEUpstreamAuthFailure(ctx, statusCode, responseHeaders) {
+			return
+		}
 		if statusCode != 200 && statusCode != 202 {
-			log.Errorf("SSE initialize request failed with status %d: %s", statusCode, string(responseBody))
+			log.Errorf("SSE initialize request failed with status %d", statusCode)
 			// At this point, we're in streaming response phase, must use injectSSEResponseError
 			injectSSEResponseError(ctx, fmt.Errorf("SSE initialize failed with status %d", statusCode), utils.ErrInternalError)
 			return
@@ -300,12 +362,12 @@ func sendSSEInitialize(ctx wrapper.HttpContext, endpointURL string, authInfo *Pr
 		// The response will be received through SSE channel and processed in streaming response handler
 		// State has already been set to SSEStateWaitingInitResp before this POST request
 		// No need to change state here
-	}, timeout)
+	})
 }
 
 // sendSSENotification sends the notifications/initialized message for SSE protocol
 func sendSSENotification(ctx wrapper.HttpContext, endpointURL string, authInfo *ProxyAuthInfo, proxyServer *McpProxyServer) error {
-	notification := map[string]interface{}{
+	notification := map[string]any{
 		"jsonrpc": "2.0",
 		"method":  "notifications/initialized",
 	}
@@ -320,16 +382,12 @@ func sendSSENotification(ctx wrapper.HttpContext, endpointURL string, authInfo *
 
 	// Override required headers for SSE notification
 	ensureHeader(&finalHeaders, "Content-Type", "application/json")
+	ensureHeader(&finalHeaders, "Accept", "application/json,text/event-stream")
 
-	// Apply authentication to headers and URL
-	finalURL := endpointURL
-	if authInfo != nil && authInfo.SecuritySchemeID != "" {
-		modifiedURL, err := applyProxyAuthenticationForSSE(proxyServer, authInfo.SecuritySchemeID, authInfo.PassthroughCredential, &finalHeaders, endpointURL)
-		if err != nil {
-			log.Errorf("Failed to apply authentication for SSE notification: %v", err)
-		} else {
-			finalURL = modifiedURL
-		}
+	// Apply the existing credential policy to the endpoint-selected URL.
+	finalURL, err := prepareSSEUpstreamRequest(proxyServer, authInfo, &finalHeaders, endpointURL)
+	if err != nil {
+		return err
 	}
 
 	// Note: headers are already copied from the current request (which has server-level headers applied)
@@ -338,16 +396,12 @@ func sendSSENotification(ctx wrapper.HttpContext, endpointURL string, authInfo *
 	// Store state for tracking
 	ctx.SetContext(CtxSSEProxyState, SSEStateWaitingNotifyResp)
 
-	// Use RouteCluster client to send notification
-	client := wrapper.NewClusterClient(wrapper.RouteCluster{})
-	timeout := uint32(proxyServer.GetTimeout())
-	if timeout == 0 {
-		timeout = 5000 // Default 5 seconds
-	}
-
-	return client.Post(finalURL, finalHeaders, requestBody, func(statusCode int, responseHeaders http.Header, responseBody []byte) {
+	return postSSEUpstream(ctx, finalURL, finalHeaders, requestBody, func(statusCode int, responseHeaders [][2]string, responseBody []byte) {
+		if handleSSEUpstreamAuthFailure(ctx, statusCode, responseHeaders) {
+			return
+		}
 		if statusCode != 200 && statusCode != 202 {
-			log.Warnf("SSE notification request failed with status %d: %s", statusCode, string(responseBody))
+			log.Warnf("SSE notification request failed with status %d", statusCode)
 			// Even if notification fails, we should try to continue
 			// Some servers may not strictly require notification success
 		}
@@ -368,41 +422,58 @@ func sendSSENotification(ctx wrapper.HttpContext, endpointURL string, authInfo *
 			return
 		}
 
-		endpointURL := endpointURLRaw.(string)
-		proxyServer := proxyServerRaw.(*McpProxyServer)
-		requestBody := requestBodyRaw.([]byte)
+		endpointURL, ok := endpointURLRaw.(string)
+		if !ok {
+			log.Errorf("Invalid endpoint URL type in context")
+			injectSSEResponseError(ctx, fmt.Errorf("internal error: invalid endpoint URL"), utils.ErrInternalError)
+			return
+		}
+		proxyServer, ok := proxyServerRaw.(*McpProxyServer)
+		if !ok {
+			log.Errorf("Invalid proxy server type in context")
+			injectSSEResponseError(ctx, fmt.Errorf("internal error: invalid proxy server"), utils.ErrInternalError)
+			return
+		}
+		requestBody, ok := requestBodyRaw.([]byte)
+		if !ok {
+			log.Errorf("Invalid request body type in context")
+			injectSSEResponseError(ctx, fmt.Errorf("internal error: invalid request body"), utils.ErrInternalError)
+			return
+		}
 
 		var authInfo *ProxyAuthInfo
 		if authInfoRaw != nil {
-			authInfo = authInfoRaw.(*ProxyAuthInfo)
+			authInfo, ok = authInfoRaw.(*ProxyAuthInfo)
+			if !ok {
+				log.Errorf("Invalid auth info type in context")
+				injectSSEResponseError(ctx, fmt.Errorf("internal error: invalid auth info"), utils.ErrInternalError)
+				return
+			}
 		}
 
-		// Parse to get request ID
-		reqID := gjson.GetBytes(requestBody, "id").Int()
-		if err := sendSSEToolRequest(ctx, endpointURL, authInfo, proxyServer, requestBody, int(reqID)); err != nil {
+		if ctx.GetContext(CtxSSEProxyState) != SSEStateWaitingNotifyResp {
+			return
+		}
+		if err := sendSSEToolRequest(ctx, endpointURL, authInfo, proxyServer, requestBody); err != nil {
 			log.Errorf("Failed to send SSE tool request: %v", err)
 			injectSSEResponseError(ctx, err, utils.ErrInternalError)
 		}
-	}, timeout)
+	})
 }
 
 // sendSSEToolRequest sends the tools/list or tools/call request for SSE protocol
-func sendSSEToolRequest(ctx wrapper.HttpContext, endpointURL string, authInfo *ProxyAuthInfo, proxyServer *McpProxyServer, requestBody []byte, requestID int) error {
+func sendSSEToolRequest(ctx wrapper.HttpContext, endpointURL string, authInfo *ProxyAuthInfo, proxyServer *McpProxyServer, requestBody []byte) error {
 	// Copy headers from current request (now supported in response phase by Envoy)
 	finalHeaders := copyHeadersForSSERequest(ctx)
 
 	// Override required headers for SSE tool request
 	ensureHeader(&finalHeaders, "Content-Type", "application/json")
+	ensureHeader(&finalHeaders, "Accept", "application/json,text/event-stream")
 
-	// Apply authentication to headers and URL
-	finalURL := endpointURL
-	if authInfo != nil && authInfo.SecuritySchemeID != "" {
-		modifiedURL, err := applyProxyAuthenticationForSSE(proxyServer, authInfo.SecuritySchemeID, authInfo.PassthroughCredential, &finalHeaders, endpointURL)
-		if err != nil {
-			log.Errorf("Failed to apply authentication for SSE tool request: %v", err)
-		} else {
-			finalURL = modifiedURL
-		}
+	// Apply the existing credential policy to the endpoint-selected URL.
+	finalURL, err := prepareSSEUpstreamRequest(proxyServer, authInfo, &finalHeaders, endpointURL)
+	if err != nil {
+		return err
 	}
 
 	// Note: headers are already copied from the current request (which has server-level headers applied)
@@ -410,18 +481,14 @@ func sendSSEToolRequest(ctx wrapper.HttpContext, endpointURL string, authInfo *P
 
 	// Store state for tracking
 	ctx.SetContext(CtxSSEProxyState, SSEStateWaitingToolResp)
-	ctx.SetContext(CtxSSEProxyRequestID, requestID)
+	ctx.SetContext(CtxSSEProxyRequestID, json.RawMessage(gjson.GetBytes(requestBody, "id").Raw))
 
-	// Use RouteCluster client to send tool request
-	client := wrapper.NewClusterClient(wrapper.RouteCluster{})
-	timeout := uint32(proxyServer.GetTimeout())
-	if timeout == 0 {
-		timeout = 5000 // Default 5 seconds
-	}
-
-	return client.Post(finalURL, finalHeaders, requestBody, func(statusCode int, responseHeaders http.Header, responseBody []byte) {
+	return postSSEUpstream(ctx, finalURL, finalHeaders, requestBody, func(statusCode int, responseHeaders [][2]string, responseBody []byte) {
+		if handleSSEUpstreamAuthFailure(ctx, statusCode, responseHeaders) {
+			return
+		}
 		if statusCode != 200 && statusCode != 202 {
-			log.Errorf("SSE tool request failed with status %d: %s", statusCode, string(responseBody))
+			log.Errorf("SSE tool request failed with status %d", statusCode)
 			// At this point, we're in streaming response phase, must use injectSSEResponseError
 			injectSSEResponseError(ctx, fmt.Errorf("SSE tool request failed with status %d", statusCode), utils.ErrInternalError)
 			return
@@ -429,44 +496,16 @@ func sendSSEToolRequest(ctx wrapper.HttpContext, endpointURL string, authInfo *P
 
 		log.Debugf("SSE tool request sent successfully")
 		// The response will be received through SSE channel and processed in streaming response handler
-	}, timeout)
+	})
 }
 
 // copyHeadersForSSERequest copies headers from current request for SSE RouteCluster calls
 // This leverages Envoy's new capability to access request headers in response phase
 func copyHeadersForSSERequest(ctx wrapper.HttpContext) [][2]string {
-	headers := make([][2]string, 0)
-
-	// Headers to skip
-	skipHeaders := map[string]bool{
-		"content-length":    true, // Will be set by the client
-		"transfer-encoding": true, // Will be set by the client
-		"accept":            true, // Will be set explicitly for SSE requests
-		":path":             true, // Pseudo-header, not needed
-		":method":           true, // Pseudo-header, not needed
-		":scheme":           true, // Pseudo-header, not needed
-		":authority":        true, // Pseudo-header, not needed
+	if captured, ok := ctx.GetContext(CtxMcpProxyHeaders).([][2]string); ok {
+		return inheritedProxyHeaders(captured, false)
 	}
-
-	// Get all request headers (now supported in response phase by Envoy)
-	headerMap, err := proxywasm.GetHttpRequestHeaders()
-	if err != nil {
-		log.Warnf("Failed to get request headers in response phase: %v", err)
-		// Return minimal headers
-		return [][2]string{}
-	}
-
-	// Copy headers, skipping unwanted ones
-	for _, header := range headerMap {
-		headerName := strings.ToLower(header[0])
-		if skipHeaders[headerName] {
-			continue
-		}
-		headers = append(headers, header)
-	}
-
-	log.Debugf("Copied %d headers from request in response phase for SSE", len(headers))
-	return headers
+	return captureForwardHeaders(ctx, false)
 }
 
 // applyProxyAuthenticationForSSE applies authentication for SSE proxy requests
@@ -474,13 +513,13 @@ func applyProxyAuthenticationForSSE(server *McpProxyServer, schemeID string, pas
 	// Parse the target URL
 	parsedURL, err := url.Parse(targetURL)
 	if err != nil {
-		return "", fmt.Errorf("failed to parse target URL: %v", err)
+		return "", errors.New("failed to parse target URL")
 	}
 
 	// Create authentication context
 	authCtx := AuthRequestContext{
 		Method:                "POST",
-		Headers:               *headers,
+		Headers:               nil,
 		ParsedURL:             parsedURL,
 		RequestBody:           []byte{},
 		PassthroughCredential: passthroughCredential,
@@ -500,7 +539,9 @@ func applyProxyAuthenticationForSSE(server *McpProxyServer, schemeID string, pas
 	}
 
 	// Update headers
-	*headers = authCtx.Headers
+	for _, header := range authCtx.Headers {
+		ensureHeader(headers, header[0], header[1])
+	}
 
 	// Reconstruct URL
 	u := authCtx.ParsedURL
@@ -523,12 +564,19 @@ func applyProxyAuthenticationForSSE(server *McpProxyServer, schemeID string, pas
 
 // handleSSEStreamingResponse handles the streaming SSE response
 func handleSSEStreamingResponse(ctx wrapper.HttpContext, config McpServerConfig, data []byte, endOfStream bool) []byte {
+	if ctx.GetContext(CtxSSEProxyState) == SSEStateComplete {
+		return []byte{}
+	}
+	if proxyRequestCancelled(ctx) {
+		finishSSERequest(ctx)
+		return []byte{}
+	}
 	// Get the first chunk flag
 	isFirstChunk := ctx.GetBoolContext(CtxSSEProxyFirstChunk, true)
 	if isFirstChunk {
 		ctx.SetContext(CtxSSEProxyFirstChunk, false)
 	}
-	log.Debugf("Handling chunk of SSE response, data: %q", string(data))
+	log.Debugf("Handling SSE response chunk (%d bytes)", len(data))
 	// On first chunk, validate content-type and modify headers
 	if isFirstChunk {
 		// Validate that backend returned text/event-stream
@@ -549,7 +597,13 @@ func handleSSEStreamingResponse(ctx wrapper.HttpContext, config McpServerConfig,
 	// Get or initialize buffer
 	var buffer []byte
 	if bufferRaw := ctx.GetContext(CtxSSEProxyBuffer); bufferRaw != nil {
-		buffer = bufferRaw.([]byte)
+		var ok bool
+		buffer, ok = bufferRaw.([]byte)
+		if !ok {
+			log.Errorf("Invalid buffer type in context")
+			injectSSEResponseError(ctx, fmt.Errorf("internal error: invalid buffer"), utils.ErrInternalError)
+			return []byte{}
+		}
 	}
 
 	// Append new data to buffer
@@ -572,10 +626,17 @@ func handleSSEStreamingResponse(ctx wrapper.HttpContext, config McpServerConfig,
 		ctx.SetContext(CtxSSEProxyState, state)
 	}
 
-	log.Debugf("SSE proxy state: %s, now buffering data: %q", state.(string), string(buffer))
+	stateStr, ok := state.(string)
+	if !ok {
+		log.Errorf("Invalid state type in context")
+		injectSSEResponseError(ctx, fmt.Errorf("internal error: invalid state"), utils.ErrInternalError)
+		return []byte{}
+	}
+
+	log.Debugf("SSE proxy state: %s, buffered bytes: %d", stateStr, len(buffer))
 
 	// Process based on state
-	switch state.(string) {
+	switch stateStr {
 	case SSEStateWaitingEndpoint:
 		return handleWaitingEndpoint(ctx, config, &buffer)
 
@@ -623,7 +684,12 @@ func handleWaitingEndpoint(ctx wrapper.HttpContext, config McpServerConfig, buff
 				injectSSEResponseError(ctx, errors.New("internal error"), utils.ErrInternalError)
 				return []byte{}
 			}
-			proxyServer := proxyServerRaw.(*McpProxyServer)
+			proxyServer, ok := proxyServerRaw.(*McpProxyServer)
+			if !ok {
+				log.Errorf("Invalid proxy server type in context")
+				injectSSEResponseError(ctx, fmt.Errorf("internal error: invalid proxy server"), utils.ErrInternalError)
+				return []byte{}
+			}
 
 			endpointURL, err := ExtractEndpointURL(msg.Data, proxyServer.GetMcpServerURL())
 			if err != nil {
@@ -632,7 +698,7 @@ func handleWaitingEndpoint(ctx wrapper.HttpContext, config McpServerConfig, buff
 				return []byte{}
 			}
 
-			log.Infof("Received SSE endpoint URL: %s", endpointURL)
+			log.Debugf("Received request-scoped SSE endpoint")
 			ctx.SetContext(CtxSSEProxyEndpointURL, endpointURL)
 
 			// Get stored auth info
@@ -640,7 +706,13 @@ func handleWaitingEndpoint(ctx wrapper.HttpContext, config McpServerConfig, buff
 
 			var authInfo *ProxyAuthInfo
 			if authInfoRaw != nil {
-				authInfo = authInfoRaw.(*ProxyAuthInfo)
+				var ok bool
+				authInfo, ok = authInfoRaw.(*ProxyAuthInfo)
+				if !ok {
+					log.Errorf("Invalid auth info type in context")
+					injectSSEResponseError(ctx, fmt.Errorf("internal error: invalid auth info"), utils.ErrInternalError)
+					return []byte{}
+				}
 			}
 
 			// Send initialize request
@@ -664,10 +736,7 @@ func handleWaitingEndpoint(ctx wrapper.HttpContext, config McpServerConfig, buff
 
 // handleWaitingInitResp processes SSE messages waiting for initialize response
 func handleWaitingInitResp(ctx wrapper.HttpContext, config McpServerConfig, buffer *[]byte) []byte {
-	requestID := ctx.GetContext(CtxSSEProxyRequestID)
-	if requestID == nil {
-		requestID = 1
-	}
+	requestID, _ := ctx.GetContext(CtxSSEProxyRequestID).(json.RawMessage)
 
 	for {
 		msg, remaining, err := ParseSSEMessage(*buffer)
@@ -690,58 +759,66 @@ func handleWaitingInitResp(ctx wrapper.HttpContext, config McpServerConfig, buff
 		// Check for message event
 		if msg.Event == "message" {
 			// Parse JSON-RPC response
-			var jsonRpcResp map[string]interface{}
-			if err := json.Unmarshal([]byte(msg.Data), &jsonRpcResp); err != nil {
+			// This explicit Legacy control path historically used Unmarshal,
+			// independently of the strict auto probe/handshake envelope decoder.
+			var jsonRpcResp map[string]any
+			err := decodeBusinessJSON([]byte(msg.Data), &jsonRpcResp)
+			if err != nil {
 				log.Errorf("Failed to parse JSON-RPC response: %v", err)
 				continue
 			}
 
 			// Check if this is the initialize response
-			respID := jsonRpcResp["id"]
-			if respID != nil {
-				var idMatch bool
-				switch v := respID.(type) {
-				case float64:
-					idMatch = int(v) == requestID.(int)
-				case int:
-					idMatch = v == requestID.(int)
-				}
-
-				if idMatch {
-					// Check for errors
-					if errorObj, hasError := jsonRpcResp["error"]; hasError {
-						log.Errorf("Backend initialize error: %v", errorObj)
-						injectSSEResponseError(ctx, fmt.Errorf("backend initialize failed"), utils.ErrInternalError)
-						return []byte{}
-					}
-
-					log.Debugf("Received initialize response, sending notification")
-
-					// Get endpoint URL and auth info
-					endpointURL := ctx.GetContext(CtxSSEProxyEndpointURL).(string)
-					authInfoRaw := ctx.GetContext(CtxSSEProxyAuthInfo)
-					proxyServerRaw := ctx.GetContext("mcp_proxy_server")
-
-					var authInfo *ProxyAuthInfo
-					if authInfoRaw != nil {
-						authInfo = authInfoRaw.(*ProxyAuthInfo)
-					}
-
-					proxyServer := proxyServerRaw.(*McpProxyServer)
-
-					// Send notification
-					// The notification callback will send the tool request after notification succeeds
-					if err := sendSSENotification(ctx, endpointURL, authInfo, proxyServer); err != nil {
-						log.Errorf("Failed to send SSE notification: %v", err)
-						injectSSEResponseError(ctx, err, utils.ErrInternalError)
-						return []byte{}
-					}
-
-					// State has been changed to SSEStateWaitingNotifyResp in sendSSENotification
-					// The tool request will be sent in the notification callback
-					// Return immediately to allow next chunk to be processed in the new state
+			respID, _ := json.Marshal(jsonRpcResp["id"])
+			if sameRPCID(respID, requestID) {
+				// Check for errors
+				if _, hasError := jsonRpcResp["error"]; hasError {
+					log.Errorf("Backend initialize returned a JSON-RPC error")
+					injectSSEResponseError(ctx, fmt.Errorf("backend initialize failed"), utils.ErrInternalError)
 					return []byte{}
 				}
+
+				log.Debugf("Received initialize response, sending notification")
+
+				// Get endpoint URL and auth info
+				endpointURL, ok := ctx.GetContext(CtxSSEProxyEndpointURL).(string)
+				if !ok {
+					log.Errorf("Endpoint URL not found in context during init response handling")
+					injectSSEResponseError(ctx, fmt.Errorf("internal error: missing endpoint URL"), utils.ErrInternalError)
+					return []byte{}
+				}
+				authInfoRaw := ctx.GetContext(CtxSSEProxyAuthInfo)
+				proxyServerRaw := ctx.GetContext("mcp_proxy_server")
+
+				var authInfo *ProxyAuthInfo
+				if authInfoRaw != nil {
+					authInfo, ok = authInfoRaw.(*ProxyAuthInfo)
+					if !ok {
+						log.Errorf("Invalid auth info type in context")
+						injectSSEResponseError(ctx, fmt.Errorf("internal error: invalid auth info"), utils.ErrInternalError)
+						return []byte{}
+					}
+				}
+
+				proxyServer, ok := proxyServerRaw.(*McpProxyServer)
+				if !ok {
+					log.Errorf("Invalid proxy server type in context")
+					injectSSEResponseError(ctx, fmt.Errorf("internal error: invalid proxy server"), utils.ErrInternalError)
+					return []byte{}
+				}
+
+				// Send notification
+				// The notification callback will send the tool request after notification succeeds
+				if err := sendSSENotification(ctx, endpointURL, authInfo, proxyServer); err != nil {
+					log.Errorf("Failed to send SSE notification: %v", err)
+					injectSSEResponseError(ctx, err, utils.ErrInternalError)
+					return []byte{}
+				}
+
+				// State has been changed to SSEStateWaitingNotifyResp in sendSSENotification
+				// The tool request will be sent in the notification callback
+				// Return immediately to allow next chunk to be processed in the new state
+				return []byte{}
 			}
 		}
 
@@ -762,113 +839,45 @@ func handleWaitingNotifyResp(ctx wrapper.HttpContext, config McpServerConfig, bu
 
 // handleWaitingToolResp processes SSE messages waiting for tool response
 func handleWaitingToolResp(ctx wrapper.HttpContext, config McpServerConfig, buffer *[]byte) []byte {
-	requestID := ctx.GetContext(CtxSSEProxyRequestID)
-	if requestID == nil {
-		log.Errorf("Request ID not found in context")
+	requestID, ok := ctx.GetContext(CtxSSEProxyRequestID).(json.RawMessage)
+	if !ok {
 		injectSSEResponseError(ctx, errors.New("internal error"), utils.ErrInternalError)
 		return []byte{}
 	}
-
 	for {
 		msg, remaining, err := ParseSSEMessage(*buffer)
 		if err != nil {
-			log.Errorf("Failed to parse SSE message: %v", err)
 			injectSSEResponseError(ctx, err, utils.ErrInternalError)
 			return []byte{}
 		}
-
-		if msg == nil {
-			// No complete message yet
-			*buffer = remaining
-			return []byte{}
-		}
-
-		// Update buffer
 		*buffer = remaining
 		ctx.SetContext(CtxSSEProxyBuffer, *buffer)
-
-		// Check for message event
-		if msg.Event == "message" {
-			// Parse JSON-RPC response
-			var jsonRpcResp map[string]interface{}
-			if err := json.Unmarshal([]byte(msg.Data), &jsonRpcResp); err != nil {
-				log.Errorf("Failed to parse JSON-RPC response: %v", err)
-				continue
-			}
-
-			// Check if this is the expected response
-			respID := jsonRpcResp["id"]
-			if respID != nil {
-				var idMatch bool
-				switch v := respID.(type) {
-				case float64:
-					idMatch = int(v) == requestID.(int)
-				case int:
-					idMatch = v == requestID.(int)
-				}
-
-				if idMatch {
-					// Check for errors
-					if errorObj, hasError := jsonRpcResp["error"]; hasError {
-						log.Errorf("Backend tool error: %v", errorObj)
-						injectSSEResponseError(ctx, fmt.Errorf("backend tool call failed"), utils.ErrInternalError)
-						return []byte{}
-					}
-
-					// Extract result and return to client
-					if result, hasResult := jsonRpcResp["result"]; hasResult {
-						if resultMap, ok := result.(map[string]interface{}); ok {
-							// Apply allowTools filtering if this is a tools/list response
-							filteredResult := resultMap
-							if _, hasTools := resultMap["tools"]; hasTools {
-								// Get pre-computed effective allowTools from context
-								if allowToolsCtx := ctx.GetContext("mcp_proxy_effective_allow_tools"); allowToolsCtx != nil {
-									if effectiveAllowTools, ok := allowToolsCtx.(*map[string]struct{}); ok && effectiveAllowTools != nil {
-										// Apply filtering
-										if tools, hasToolsArray := resultMap["tools"]; hasToolsArray {
-											if toolsArray, ok := tools.([]interface{}); ok {
-												filteredTools := make([]interface{}, 0)
-												for _, tool := range toolsArray {
-													if toolMap, ok := tool.(map[string]interface{}); ok {
-														if name, hasName := toolMap["name"]; hasName {
-															if toolName, ok := name.(string); ok {
-																if _, allow := (*effectiveAllowTools)[toolName]; allow {
-																	filteredTools = append(filteredTools, tool)
-																}
-															}
-														}
-													}
-												}
-												// Create filtered result
-												filteredResult = make(map[string]interface{})
-												for k, v := range resultMap {
-													filteredResult[k] = v
-												}
-												filteredResult["tools"] = filteredTools
-											}
-										}
-									}
-								}
-							}
-
-							injectSSEResponseSuccess(ctx, filteredResult)
-							// Clear buffer as we've processed the response
-							*buffer = []byte{}
-							ctx.SetContext(CtxSSEProxyBuffer, *buffer)
-							return []byte{}
-						}
-					}
-
-					log.Errorf("Invalid tool response format")
-					injectSSEResponseError(ctx, errors.New("invalid response format"), utils.ErrInternalError)
-					return []byte{}
-				}
-			}
+		if msg == nil {
+			return []byte{}
 		}
-
-		// Skip other message types (like ping) while waiting for tool response
-		// Continue to process next message in buffer
-		log.Debugf("Skipping SSE message with event '%s' while waiting for tool response", msg.Event)
-		continue
+		if msg.Event != "message" {
+			continue
+		}
+		response, err := decodeBusinessJSONObject([]byte(msg.Data))
+		if err != nil {
+			continue
+		}
+		responseID, _ := json.Marshal(response["id"])
+		if !sameRPCID(responseID, requestID) {
+			continue
+		}
+		if _, hasError := response["error"]; hasError {
+			injectSSEResponseError(ctx, errors.New("backend tool call failed"), utils.ErrInternalError)
+			return []byte{}
+		}
+		if result, ok := response["result"].(map[string]any); ok {
+			// The SSE oracle filtered any result carrying tools, independently
+			// of the requested method. Reuse the existing effective ACL helper.
+			handler := &McpProtocolHandler{}
+			injectSSEResponseSuccess(ctx, handler.applyAllowToolsFilter(ctx, result))
+			return []byte{}
+		}
+		injectSSEResponseError(ctx, errors.New("invalid response format"), utils.ErrInternalError)
+		return []byte{}
 	}
 }

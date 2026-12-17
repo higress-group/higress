@@ -142,6 +142,13 @@ func TestMcpProxyServer_PassthroughAuthHeaderGetterAndSetter(t *testing.T) {
 	assert.False(t, s.GetPassthroughAuthHeader())
 }
 
+func TestMcpProxyServer_ProtocolStrategyDefaultsLegacy(t *testing.T) {
+	s := NewMcpProxyServer("p")
+	assert.Equal(t, ProtocolStrategyLegacy, s.GetProtocolStrategy())
+	s.SetProtocolStrategy(ProtocolStrategyModern)
+	assert.Equal(t, ProtocolStrategyModern, s.GetProtocolStrategy())
+}
+
 // -----------------------------------------------------------------------------
 // AddSecurityScheme — nil-map branch
 // -----------------------------------------------------------------------------
@@ -211,6 +218,7 @@ func TestMcpProxyServer_Clone_DeepCopiesToolsConfigAndSchemes(t *testing.T) {
 	orig.SetMcpServerURL("http://b")
 	orig.SetTimeout(1234)
 	orig.SetTransport(TransportSSE)
+	orig.SetProtocolStrategy(ProtocolStrategyModern)
 	orig.SetPassthroughAuthHeader(true)
 	orig.SetDefaultDownstreamSecurity(SecurityRequirement{ID: "K"})
 	orig.AddSecurityScheme(SecurityScheme{ID: "K", Type: "apiKey", In: "header", Name: "X"})
@@ -223,12 +231,11 @@ func TestMcpProxyServer_Clone_DeepCopiesToolsConfigAndSchemes(t *testing.T) {
 
 	// Surface fields are copied.
 	assert.Equal(t, orig.Name, cloned.Name)
-	// NOTE: Clone does not propagate mcpServerURL/timeout/transport/passthrough
-	// nor defaultDownstream/upstreamSecurity. That is intentional today (see
-	// proxy_server.go:188): cloning is used for per-request isolation of
-	// tool/security registries only. This test pins that contract — if Clone
-	// starts copying those fields, update here and document the change.
+	// Existing request-isolation clone semantics intentionally omit runtime
+	// endpoint/transport/security fields; only the new strategy must survive so
+	// a modern-only proxy cannot silently become legacy.
 	assert.Equal(t, "", cloned.GetMcpServerURL())
+	assert.Equal(t, orig.GetProtocolStrategy(), cloned.GetProtocolStrategy())
 
 	// toolsConfig: deep copy — adding to clone doesn't bleed back to orig.
 	require.NoError(t, cloned.AddProxyTool(McpProxyToolConfig{Name: "extra", Description: "x"}))
@@ -291,9 +298,43 @@ func TestMcpProxyTool_InputSchema_NoArgs(t *testing.T) {
 	props, ok := schema["properties"].(map[string]any)
 	require.True(t, ok)
 	assert.Empty(t, props)
-	required, ok := schema["required"].([]string)
-	require.True(t, ok)
-	assert.Empty(t, required)
+	assert.NotContains(t, schema, "required")
+}
+
+func TestMcpProxyServer_AddProxyTool_InputSchema(t *testing.T) {
+	t.Run("empty required is omitted", func(t *testing.T) {
+		server := NewMcpProxyServer("proxy")
+		require.NoError(t, server.AddProxyTool(McpProxyToolConfig{
+			Name:        "optional",
+			InputSchema: []byte(`{"type":"object","required":[],"additionalProperties":false}`),
+		}))
+		schema := server.GetMCPTools()["optional"].InputSchema()
+		assert.Equal(t, map[string]any{"type": "object", "additionalProperties": false}, schema)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		schema string
+		error  string
+	}{
+		{"null schema", `null`, "inputSchema must be a JSON object"},
+		{"array schema", `[]`, "invalid inputSchema"},
+		{"missing type", `{}`, "inputSchema must be a JSON object"},
+		{"wrong type", `{"type":["object"]}`, "inputSchema must be a JSON object"},
+		{"non-object properties", `{"type":"object","properties":[]}`, "inputSchema.properties"},
+		{"null required", `{"type":"object","required":null}`, "inputSchema.required"},
+		{"non-array required", `{"type":"object","required":"name"}`, "inputSchema.required"},
+		{"non-string required item", `{"type":"object","required":[null]}`, "inputSchema.required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := NewMcpProxyServer("proxy")
+			err := server.AddProxyTool(McpProxyToolConfig{Name: "bad", InputSchema: []byte(tc.schema)})
+			require.ErrorContains(t, err, tc.error)
+			assert.NotContains(t, server.GetMCPTools(), "bad")
+			_, exists := server.GetToolConfig("bad")
+			assert.False(t, exists)
+		})
+	}
 }
 
 func TestMcpProxyTool_Create_NewInstanceWithBoundArgs(t *testing.T) {

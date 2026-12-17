@@ -46,6 +46,7 @@ var WasmPluginsTransformer = suite.ConformanceTest{
 						Headers: map[string]string{
 							"X-remove":        "exist",
 							"X-not-renamed":   "test",
+							"X-Client-Id":     "client-123",
 							"X-replace":       "not-replaced",
 							"X-dedupe-first":  "1,2,3",
 							"X-dedupe-last":   "a,b,c",
@@ -58,6 +59,7 @@ var WasmPluginsTransformer = suite.ConformanceTest{
 							Path: "/get?k2-new=v2-new&k3=v31&k3=v32&k4=v31", // url.Value.Encode() is ordered by key
 							Headers: map[string]string{
 								"X-renamed":       "test",
+								"X-Client-Id":     "client-123",
 								"X-replace":       "replaced",
 								"X-add-append":    "add,append", // header with same name
 								"X-map":           "add,append",
@@ -313,6 +315,7 @@ var WasmPluginsTransformer = suite.ConformanceTest{
 						{
 							"X-removed":["v1", "v2"],
 							"X-not-renamed":["v1"],
+							"label":"keep",
 							"X-to-be-mapped":["v1", "v2"],
 							"X-replace": "not-replaced"
 						}
@@ -329,6 +332,7 @@ var WasmPluginsTransformer = suite.ConformanceTest{
 							Body: []byte(`
 							{
 								"X-renamed":["v1"],
+								"label":"keep",
 								"X-add-append":["add","append"],
 								"X-to-be-mapped":["v1", "v2"],
 								"X-map":["v1", "v2"],

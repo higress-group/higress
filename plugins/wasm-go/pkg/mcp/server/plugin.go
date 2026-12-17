@@ -20,25 +20,33 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm"
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/invopop/jsonschema"
 	"github.com/tidwall/gjson"
 
-	"github.com/higress-group/wasm-go/pkg/log"
+	"github.com/alibaba/higress/plugins/wasm-go/pkg/mcp/consts"
+	"github.com/alibaba/higress/plugins/wasm-go/pkg/mcp/protocol"
 	"github.com/alibaba/higress/plugins/wasm-go/pkg/mcp/utils"
+	"github.com/higress-group/wasm-go/pkg/log"
 	"github.com/higress-group/wasm-go/pkg/wrapper"
 )
 
 const (
-	DefaultMaxBodyBytes   uint32 = 100 * 1024 * 1024
-	GlobalToolRegistryKey        = "GlobalToolRegistry"
+	DefaultMaxBodyBytes   = protocol.LegacyMaxBodyBytes
+	GlobalToolRegistryKey = "GlobalToolRegistry"
+	DefaultServerVersion  = "1.0.0"
+	// Keep unknown initialize-body versions on the established compatibility
+	// fallback, independently of additions to the accepted handshake versions.
+	initializeFallbackVersion = "2025-06-18"
 )
 
-// SupportedMCPVersions contains all supported MCP protocol versions
-var SupportedMCPVersions = []string{"2024-11-05", "2025-03-26", "2025-06-18"}
+// SupportedMCPVersions contains the accepted downstream initialize versions.
+var SupportedMCPVersions = []string{"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 // validateURL validates that the given string is a valid URL
 func validateURL(urlStr string) error {
@@ -84,6 +92,32 @@ func setupMcpProxyServer(serverName string, serverJson gjson.Result, serverConfi
 	}
 	proxyServer.SetTransport(transport)
 
+	// protocolStrategy is explicit for new deployments and defaults to legacy
+	// for compatibility with configurations created before the modern profile.
+	strategyStr := serverJson.Get("protocolStrategy").String()
+	if strategyStr == "" {
+		strategyStr = string(ProtocolStrategyLegacy)
+	}
+	strategy := ProtocolStrategy(strategyStr)
+	if strategy != ProtocolStrategyLegacy && strategy != ProtocolStrategyModern && strategy != ProtocolStrategyAuto {
+		return nil, fmt.Errorf("invalid protocolStrategy value: %s, must be 'modern', 'legacy' or 'auto'", strategyStr)
+	}
+	if strategy == ProtocolStrategyModern && transport != TransportHTTP {
+		return nil, errors.New("protocolStrategy 'modern' requires transport 'http'")
+	}
+	proxyServer.SetProtocolStrategy(strategy)
+	if strategy == ProtocolStrategyAuto && transport == TransportHTTP {
+		config := AutoDetectionConfig{ProbeTimeoutMs: 1000}
+		if value := serverJson.Get("autoDetection.probeTimeoutMs"); value.Exists() {
+			timeout, err := strconv.ParseUint(value.Raw, 10, 32)
+			if value.Type != gjson.Number || err != nil || timeout == 0 {
+				return nil, errors.New("autoDetection.probeTimeoutMs must be a positive integer representable as uint32")
+			}
+			config.ProbeTimeoutMs = uint32(timeout)
+		}
+		proxyServer.autoDetection = config
+	}
+
 	// Parse and validate mcpServerURL (required for mcp-proxy)
 	mcpServerURL := serverJson.Get("mcpServerURL").String()
 	if mcpServerURL == "" {
@@ -103,6 +137,7 @@ func setupMcpProxyServer(serverName string, serverJson gjson.Result, serverConfi
 	// Parse passthroughAuthHeader (optional, defaults to false)
 	passthroughAuthHeader := serverJson.Get("passthroughAuthHeader").Bool()
 	proxyServer.SetPassthroughAuthHeader(passthroughAuthHeader)
+	proxyServer.passthroughInstructions = serverJson.Get("passthroughInstructions").Bool()
 
 	// Parse security schemes
 	securitySchemesJson := serverJson.Get("securitySchemes")
@@ -153,52 +188,98 @@ var globalContext Context
 
 // ToolInfo stores information about a tool for the global registry.
 type ToolInfo struct {
-	Name         string
-	Description  string
-	InputSchema  map[string]any
-	OutputSchema map[string]any // New field for MCP Protocol Version 2025-06-18
-	ServerName   string         // Original server name
-	Tool         Tool           // The actual tool instance for cloning
+	Name                    string
+	Description             string
+	InputSchema             map[string]any
+	inputSchemaSerializable bool
+	OutputSchema            map[string]any // New field for MCP Protocol Version 2025-06-18
+	LegacyOnly              bool           // Deprecated: accepted for source compatibility; ignored at runtime
+	ServerName              string         // Original server name
+	Tool                    Tool           // The actual tool instance for cloning
 }
 
 // GlobalToolRegistry holds all tools from all servers.
 type GlobalToolRegistry struct {
+	mu sync.RWMutex
 	// serverName -> toolName -> toolInfo
 	serverTools map[string]map[string]ToolInfo
 }
 
 // Initialize initializes the GlobalToolRegistry
 func (r *GlobalToolRegistry) Initialize() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.serverTools = make(map[string]map[string]ToolInfo)
 }
 
 // RegisterTool registers a tool into the global registry.
 func (r *GlobalToolRegistry) RegisterTool(serverName string, toolName string, tool Tool) {
-	if _, ok := r.serverTools[serverName]; !ok {
-		r.serverTools[serverName] = make(map[string]ToolInfo)
-	}
+	inputSchema, inputSchemaSerializable := cloneRegistrySchema(tool.InputSchema())
 	toolInfo := ToolInfo{
-		Name:        toolName,
-		Description: tool.Description(),
-		InputSchema: tool.InputSchema(),
-		ServerName:  serverName,
-		Tool:        tool,
+		Name:                    toolName,
+		Description:             tool.Description(),
+		InputSchema:             inputSchema,
+		inputSchemaSerializable: inputSchemaSerializable,
+		ServerName:              serverName,
+		Tool:                    tool,
 	}
 	// Check if tool implements OutputSchema (MCP Protocol Version 2025-06-18)
 	if toolWithSchema, ok := tool.(ToolWithOutputSchema); ok {
-		toolInfo.OutputSchema = toolWithSchema.OutputSchema()
+		toolInfo.OutputSchema, _ = cloneRegistrySchema(toolWithSchema.OutputSchema())
 	}
-	r.serverTools[serverName][toolName] = toolInfo
-	log.Debugf("Registered tool %s/%s", serverName, toolName)
+
+	r.registerToolInfo(toolInfo)
+}
+
+// registerCapturedTool publishes the descriptor already captured for the
+// direct generation. It must not call descriptor getters again: they may be
+// stateful and their returned maps remain caller-owned.
+func (r *GlobalToolRegistry) registerCapturedTool(serverName string, entry directToolEntry) {
+	inputSchema := entry.inputSchema
+	inputSchemaSerializable := entry.serializable
+	if inputSchemaSerializable {
+		inputSchema, inputSchemaSerializable = cloneRegistrySchema(inputSchema)
+	}
+	toolInfo := ToolInfo{
+		Name:                    entry.name,
+		Description:             entry.description,
+		InputSchema:             inputSchema,
+		inputSchemaSerializable: inputSchemaSerializable,
+		ServerName:              serverName,
+		Tool:                    entry.tool,
+	}
+	toolInfo.OutputSchema, _ = cloneRegistrySchema(entry.outputSchema)
+	r.registerToolInfo(toolInfo)
+}
+
+func (r *GlobalToolRegistry) registerToolInfo(toolInfo ToolInfo) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.serverTools[toolInfo.ServerName]; !ok {
+		r.serverTools[toolInfo.ServerName] = make(map[string]ToolInfo)
+	}
+	r.serverTools[toolInfo.ServerName][toolInfo.Name] = toolInfo
+	log.Debugf("Registered tool %s/%s", toolInfo.ServerName, toolInfo.Name)
 }
 
 // GetToolInfo retrieves tool information from the global registry.
 func (r *GlobalToolRegistry) GetToolInfo(serverName string, toolName string) (ToolInfo, bool) {
-	if serverTools, ok := r.serverTools[serverName]; ok {
-		toolInfo, found := serverTools[toolName]
-		return toolInfo, found
+	r.mu.RLock()
+	serverTools, serverFound := r.serverTools[serverName]
+	toolInfo, found := serverTools[toolName]
+	r.mu.RUnlock()
+	if !serverFound || !found {
+		return ToolInfo{}, false
 	}
-	return ToolInfo{}, false
+	// Clone after releasing the registry lock. Stored descriptors are immutable,
+	// and no caller-controlled getter or traversal runs inside the lock.
+	if toolInfo.inputSchemaSerializable {
+		toolInfo.InputSchema, toolInfo.inputSchemaSerializable = cloneRegistrySchema(toolInfo.InputSchema)
+	}
+	if toolInfo.OutputSchema != nil {
+		toolInfo.OutputSchema, _ = cloneRegistrySchema(toolInfo.OutputSchema)
+	}
+	return toolInfo, true
 }
 
 func onPluginStartOrReload(context wrapper.PluginContext) error {
@@ -232,6 +313,13 @@ type Tool interface {
 	InputSchema() map[string]any
 }
 
+// RequestScopedCancellableTool is an optional contract for asynchronous
+// modern tools. The protocol boundary invokes Cancel exactly once when the
+// downstream request closes while work remains pending.
+type RequestScopedCancellableTool interface {
+	Cancel()
+}
+
 // ToolWithOutputSchema is an optional interface for tools that support output schema
 // (MCP Protocol Version 2025-06-18). Tools can optionally implement this interface
 // to provide output schema information.
@@ -243,6 +331,7 @@ type ToolWithOutputSchema interface {
 // ToolSetConfig defines the configuration for a toolset.
 type ToolSetConfig struct {
 	Name        string             `json:"name"`
+	Version     string             `json:"version,omitempty"`
 	ServerTools []ServerToolConfig `json:"serverTools"`
 }
 
@@ -261,11 +350,14 @@ type ConfigOptions struct {
 }
 
 type McpServerConfig struct {
-	serverName     string // Store the server name directly
-	server         Server // Can be a single server or a composed server
-	methodHandlers utils.MethodHandlers
-	toolSet        *ToolSetConfig // Parsed toolset configuration
-	isComposed     bool
+	serverName         string // Store the server name directly
+	serverVersion      string
+	serverInstructions string
+	server             Server // Can be a single server or a composed server
+	methodHandlers     utils.MethodHandlers
+	toolSet            *ToolSetConfig // Parsed toolset configuration
+	isComposed         bool
+	directTools        directToolSnapshot
 }
 
 // GetServerName returns the server name for external access
@@ -273,9 +365,34 @@ func (c *McpServerConfig) GetServerName() string {
 	return c.serverName
 }
 
+// GetServerVersion returns the configured server version.
+func (c *McpServerConfig) GetServerVersion() string {
+	return c.serverVersion
+}
+
 // GetIsComposed returns whether this is a composed server for external access
 func (c *McpServerConfig) GetIsComposed() bool {
 	return c.isComposed
+}
+
+// buildToolList 为已成功解析的配置生成独立的响应描述，并应用已求交集的工具白名单。
+// 组合服务必须在规则全部加载后的请求阶段读取其绑定的本代 registry，避免冻结尚未注册的来源；
+// 普通服务继续使用解析时的冻结快照，不重新调用来源工具的描述 getter。返回值允许调用方修改，
+// 空集合返回空切片；组合快照只保存在当前调用中，不写回配置或跨配置代共享。
+func (c *McpServerConfig) buildToolList(effectiveAllowTools *map[string]struct{}) []map[string]any {
+	if c.isComposed {
+		// 使用配置持有的 ComposedMCPServer，而不是重载后可能替换的全局 registry。
+		return captureDirectToolSnapshot(c.server).buildToolList(effectiveAllowTools)
+	}
+	return c.directTools.buildToolList(effectiveAllowTools)
+}
+
+func normalizeServerVersion(version string) string {
+	version = strings.TrimSpace(version)
+	if version == "" {
+		return DefaultServerVersion
+	}
+	return version
 }
 
 // computeEffectiveAllowTools computes the effective allowTools by taking the intersection
@@ -333,11 +450,30 @@ func computeEffectiveAllowToolsFromHeader(configAllowTools *map[string]struct{},
 	}
 }
 
-// parseConfigCore contains the core config parsing logic with dependency injection
+// parseConfigCore 校验单条服务/工具集配置并安装协议处理器；opts 提供本配置代的依赖与 registry。
+// 成功后普通服务发布冻结描述，组合服务保留本代 registry 引用并在请求阶段生成列表；
+// 无效配置返回错误，不将代理工具部分发布。调用方在全部规则解析成功后再接收新配置请求。
 func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *ConfigOptions) error {
 	toolSetJson := configJson.Get("toolSet")
 	serverJson := configJson.Get("server")                        // This is for single server or REST server definition
 	pluginServerConfigJson := configJson.Get("server.config").Raw // Config for the plugin instance itself, if any.
+	config.serverVersion = DefaultServerVersion
+	config.serverInstructions = ""
+	instructionsJson := serverJson.Get("instructions")
+	if instructionsJson.Exists() && instructionsJson.Type != gjson.String {
+		return errors.New("server.instructions must be a string")
+	}
+
+	if value := serverJson.Get("passthroughInstructions"); value.Exists() {
+		if value.Type != gjson.True && value.Type != gjson.False {
+			return errors.New("server.passthroughInstructions must be a boolean")
+		}
+		if value.Bool() && (toolSetJson.Exists() || serverJson.Get("type").String() != "mcp-proxy" ||
+			serverJson.Get("protocolStrategy").String() != string(ProtocolStrategyModern) ||
+			serverJson.Get("transport").String() != string(TransportHTTP)) {
+			return errors.New("server.passthroughInstructions requires a single modern HTTP mcp-proxy server")
+		}
+	}
 
 	// serverConfigJsonForInstance is the config passed to the specific server instance (single or REST)
 	// It's distinct from pluginServerConfigJson which might be for the mcp-server plugin itself.
@@ -351,6 +487,7 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 		}
 		config.toolSet = &tsConfig
 		config.serverName = tsConfig.Name // Use toolSet name as the server name for composed server
+		config.serverVersion = normalizeServerVersion(tsConfig.Version)
 		log.Infof("Parsing toolSet configuration: %s", config.serverName)
 
 		composedServer := NewComposedMCPServer(config.serverName, tsConfig.ServerTools, opts.ToolRegistry)
@@ -363,6 +500,7 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 		if config.serverName == "" {
 			return errors.New("server.name field is missing for single server config")
 		}
+		config.serverVersion = normalizeServerVersion(serverJson.Get("version").String())
 		// This is the config for the specific server being defined (e.g. REST server's own config)
 		serverConfigJsonForInstance = serverJson.Get("config").Raw
 		log.Infof("Parsing single server configuration: %s", config.serverName)
@@ -393,8 +531,6 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 					if err := proxyServer.AddProxyTool(proxyTool); err != nil {
 						return fmt.Errorf("failed to add proxy tool %s: %v", proxyTool.Name, err)
 					}
-					// Register tool to registry
-					opts.ToolRegistry.RegisterTool(config.serverName, proxyTool.Name, proxyServer.GetMCPTools()[proxyTool.Name])
 				}
 			}
 			// Set the proxy server regardless of whether tools are configured
@@ -449,8 +585,6 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 				if err := restServer.AddRestTool(restTool); err != nil {
 					return fmt.Errorf("failed to add tool %s: %v", restTool.Name, err)
 				}
-				// Register tool to registry
-				opts.ToolRegistry.RegisterTool(config.serverName, restTool.Name, restServer.GetMCPTools()[restTool.Name])
 			}
 			config.server = restServer
 		} else {
@@ -463,11 +597,9 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 				if serverInstance, exist := opts.Servers[config.serverName]; exist {
 					clonedServer := serverInstance.Clone()
 					clonedServer.SetConfig([]byte(serverConfigJsonForInstance)) // Pass the server's specific config
+					directTools := captureDirectToolSnapshot(clonedServer)
 					config.server = clonedServer
-					// Register tools from this server to registry
-					for toolName, toolInstance := range clonedServer.GetMCPTools() {
-						opts.ToolRegistry.RegisterTool(config.serverName, toolName, toolInstance)
-					}
+					config.directTools = directTools
 				} else {
 					return fmt.Errorf("mcp server type '%s' not registered", config.serverName)
 				}
@@ -475,6 +607,30 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 		}
 	} else {
 		return errors.New("either 'server' or 'toolSet' field must be present in the configuration")
+	}
+
+	if instructionsJson.Exists() {
+		if _, isRest := config.server.(*RestMCPServer); !isRest {
+			return errors.New("server.instructions requires a REST-to-MCP server")
+		}
+		config.serverInstructions = instructionsJson.String()
+	}
+
+	if proxyServer, isProxy := config.server.(*McpProxyServer); isProxy {
+		// Publish local descriptors for tool sets only after the server config parses.
+		for name, tool := range proxyServer.GetMCPTools() {
+			opts.ToolRegistry.RegisterTool(config.serverName, name, tool)
+		}
+	} else if config.server != nil && !config.isComposed {
+		// 组合规则之后仍可能加载来源，不能在此阶段捕获不完整的组合描述。
+		if config.directTools.ordered == nil {
+			config.directTools = captureDirectToolSnapshot(config.server)
+		}
+		// Publish direct tools to the shared registry only after the complete
+		// generation snapshot has captured each tool descriptor.
+		for _, entry := range config.directTools.ordered {
+			opts.ToolRegistry.registerCapturedTool(config.serverName, entry)
+		}
 	}
 
 	// Parse allowTools - this might need adjustment for composed servers
@@ -495,6 +651,8 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 	config.methodHandlers = make(utils.MethodHandlers)
 	// Use config.serverName which is now reliably set
 	currentServerNameForHandlers := config.serverName
+	currentServerVersionForHandlers := config.serverVersion
+	currentServerInstructionsForHandlers := config.serverInstructions
 
 	config.methodHandlers["ping"] = func(ctx wrapper.HttpContext, id utils.JsonRpcID, params gjson.Result) error {
 		utils.OnMCPResponseSuccess(ctx, map[string]any{}, fmt.Sprintf("mcp:%s:ping", currentServerNameForHandlers))
@@ -518,25 +676,47 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 		// MCP specification compliant version negotiation:
 		// If the server supports the requested protocol version, it MUST respond with the same version.
 		// Otherwise, the server MUST respond with another protocol version it supports.
-		// This SHOULD be the latest version supported by the server.
+		// The specification recommends the latest alternative; retain the established
+		// fallback here so accepting another handshake version does not change it.
 		negotiatedVersion := requestedVersion
 		if !slices.Contains(SupportedMCPVersions, requestedVersion) {
-			// Return the latest supported version instead of rejecting the request
-			negotiatedVersion = SupportedMCPVersions[len(SupportedMCPVersions)-1]
-			log.Warnf("Client requested unsupported version %s, responding with latest supported version %s",
+			negotiatedVersion = initializeFallbackVersion
+			log.Warnf("Client requested unsupported version %s, responding with compatibility fallback version %s",
 				requestedVersion, negotiatedVersion)
 		}
 
-		utils.OnMCPResponseSuccess(ctx, map[string]any{
+		result := map[string]any{
 			"protocolVersion": negotiatedVersion,
 			"capabilities": map[string]any{
 				"tools": map[string]any{},
 			},
 			"serverInfo": map[string]any{
 				"name":    currentServerNameForHandlers, // Use the actual server name (single or composed)
-				"version": "1.0.0",
+				"version": currentServerVersionForHandlers,
 			},
-		}, fmt.Sprintf("mcp:%s:initialize", currentServerNameForHandlers))
+		}
+		if currentServerInstructionsForHandlers != "" {
+			result["instructions"] = currentServerInstructionsForHandlers
+		}
+		utils.OnMCPResponseSuccess(ctx, result, fmt.Sprintf("mcp:%s:initialize", currentServerNameForHandlers))
+		return nil
+	}
+	config.methodHandlers["server/discover"] = func(ctx wrapper.HttpContext, id utils.JsonRpcID, params gjson.Result) error {
+		request, modern := ModernRequestContext(ctx)
+		if !modern {
+			utils.OnMCPResponseError(ctx, errors.New("method not found:server/discover"), utils.ErrMethodNotFound, fmt.Sprintf("mcp:%s:server/discover:legacy", currentServerNameForHandlers))
+			return nil
+		}
+		toolsAvailable := !config.isComposed && modernMethodPolicy(*config, "tools/list").Available &&
+			modernMethodPolicy(*config, "tools/call").Available
+		result := ShapeResult(request, currentServerNameForHandlers, DiscoveryResult(toolsAvailable))
+		if currentServerInstructionsForHandlers != "" {
+			result["instructions"] = currentServerInstructionsForHandlers
+		}
+		if proxyServer, ok := config.server.(*McpProxyServer); ok && proxyServer.passthroughInstructions {
+			return proxyServer.forwardDiscovery(ctx, result)
+		}
+		utils.OnMCPResponseSuccess(ctx, result, fmt.Sprintf("mcp:%s:server/discover", currentServerNameForHandlers))
 		return nil
 	}
 
@@ -553,38 +733,17 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 	// Default tools/list handler for non-proxy servers
 	if config.methodHandlers["tools/list"] == nil {
 		config.methodHandlers["tools/list"] = func(ctx wrapper.HttpContext, id utils.JsonRpcID, params gjson.Result) error {
-			var listedTools []map[string]any
-			// GetMCPTools() will return appropriately formatted tools for both single and composed servers
-			allTools := config.server.GetMCPTools() // For composed, keys are "serverName/toolName"
-
 			// Compute effective allowTools using helper function
 			effectiveAllowTools := computeEffectiveAllowTools(allowTools)
-
-			for toolFullName, tool := range allTools {
-				// For composed server, toolFullName is "originalServerName/originalToolName"
-				// For single server, toolFullName is "originalToolName"
-				// The allowTools map should use the same format as toolFullName
-				if effectiveAllowTools != nil {
-					if _, allow := (*effectiveAllowTools)[toolFullName]; !allow {
-						continue
-					}
-				}
-				toolDef := map[string]any{
-					"name":        toolFullName,
-					"description": tool.Description(),
-					"inputSchema": tool.InputSchema(),
-				}
-				// Add outputSchema if tool implements ToolWithOutputSchema (MCP Protocol Version 2025-06-18)
-				if toolWithSchema, ok := tool.(ToolWithOutputSchema); ok {
-					if outputSchema := toolWithSchema.OutputSchema(); len(outputSchema) > 0 {
-						toolDef["outputSchema"] = outputSchema
-					}
-				}
-				listedTools = append(listedTools, toolDef)
+			request, _ := ModernRequestContext(ctx)
+			tools := config.buildToolList(effectiveAllowTools)
+			semantic := protocol.SemanticResult{
+				Value: map[string]any{
+					"tools": tools,
+				},
+				ResultType: resultTypeComplete,
 			}
-			utils.OnMCPResponseSuccess(ctx, map[string]any{
-				"tools": listedTools,
-			}, fmt.Sprintf("mcp:%s:tools/list", currentServerNameForHandlers))
+			utils.OnMCPResponseSuccess(ctx, ShapeResult(request, currentServerNameForHandlers, semantic), fmt.Sprintf("mcp:%s:tools/list", currentServerNameForHandlers))
 			return nil
 		}
 	}
@@ -601,6 +760,7 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 				utils.OnMCPResponseError(ctx, errors.New(errMsg), utils.ErrMethodNotFound, fmt.Sprintf("mcp:%s:tools/call:not_supported_on_toolset", currentServerNameForHandlers))
 				return nil
 			}
+			installDirectToolResultAdapter(ctx, currentServerNameForHandlers)
 
 			// Logic for single (non-composed) server
 			toolName := params.Get("name").String() // For single server, this is the direct tool name
@@ -617,20 +777,29 @@ func parseConfigCore(configJson gjson.Result, config *McpServerConfig, opts *Con
 				}
 			}
 
-			proxywasm.SetProperty([]string{"mcp_server_name"}, []byte(currentServerNameForHandlers))
-			proxywasm.SetProperty([]string{"mcp_tool_name"}, []byte(toolName))
-
 			toolToCall, ok := config.server.GetMCPTools()[toolName]
 			if !ok {
 				utils.OnMCPResponseError(ctx, fmt.Errorf("unknown tool: %s", toolName), utils.ErrInvalidParams, fmt.Sprintf("mcp:%s:tools/call:invalid_tool_name", currentServerNameForHandlers))
 				return nil
 			}
 
-			log.Debugf("Tool call [%s] on server [%s] with arguments[%s]", toolName, currentServerNameForHandlers, args.Raw)
+			proxywasm.SetProperty([]string{"mcp_server_name"}, []byte(currentServerNameForHandlers))
+			proxywasm.SetProperty([]string{"mcp_tool_name"}, []byte(toolName))
+
+			if utils.IsModernRequest(ctx) {
+				log.Debugf("Modern tool call [%s] on server [%s]", toolName, currentServerNameForHandlers)
+			} else {
+				log.Debugf("Tool call [%s] on server [%s] with arguments[%s]", toolName, currentServerNameForHandlers, args.Raw)
+			}
 			toolInstance := toolToCall.Create([]byte(args.Raw))
+			unregisterCancellation := bindModernToolCancellation(ctx, toolInstance)
 			err := toolInstance.Call(ctx, config.server) // Pass the single server instance
+			needPause, _ := ctx.GetContext(utils.CtxNeedPause).(bool)
+			if err != nil || !needPause {
+				unregisterCancellation()
+			}
 			if err != nil {
-				utils.OnMCPToolCallError(ctx, err)
+				utils.OnMCPToolCallError(ctx, err, fmt.Sprintf("mcp:%s:tools/call:error", currentServerNameForHandlers))
 				return nil
 			}
 			return nil
@@ -660,7 +829,6 @@ func parseConfig(context wrapper.PluginContext, configJson gjson.Result, config 
 		ToolRegistry: registry,
 	}
 
-	// Call the core parsing logic
 	return parseConfigCore(configJson, config, opts)
 }
 
@@ -683,6 +851,7 @@ func Initialize() {
 		wrapper.ProcessRequestBody(onHttpRequestBody),
 		wrapper.ProcessResponseHeaders(onHttpResponseHeaders),
 		wrapper.ProcessStreamingResponseBody(onHttpStreamingResponseBody),
+		wrapper.ProcessStreamDone(onHttpStreamDone),
 		wrapper.WithRebuildMaxMemBytes[McpServerConfig](200*1024*1024),
 	)
 }
@@ -744,20 +913,35 @@ func onHttpRequestHeaders(ctx wrapper.HttpContext, config McpServerConfig) types
 	// This ensures we can properly process and modify the response body
 	proxywasm.RemoveHttpRequestHeader("accept-encoding")
 
-	// Parse MCP-Protocol-Version header and store in context
-	// This allows clients to specify the MCP protocol version via HTTP header
-	// instead of only through the JSON-RPC initialize method
-	protocolVersion, _ := proxywasm.GetHttpRequestHeader("MCP-Protocol-Version")
-	if protocolVersion != "" {
-		// Validate the protocol version against supported versions
-		if slices.Contains(SupportedMCPVersions, protocolVersion) {
-			log.Debugf("MCP Protocol Version set from header: %s", protocolVersion)
-		} else {
-			log.Warnf("Unsupported MCP Protocol Version in header: %s", protocolVersion)
-		}
+	requestHeaders, _ := proxywasm.GetHttpRequestHeaders()
+	transport := protocol.NewTransport(ctx.Method(), ctx.Host(), requestHeaders)
+	ctx.SetContext(consts.CtxProtocolTransport, transport)
 
-		// Remove the header from the request to prevent it from being forwarded
-		proxywasm.RemoveHttpRequestHeader("MCP-Protocol-Version")
+	// Mirrored protocol identity is consumed locally. Successor proxy adapters
+	// rebuild outbound headers for their selected upstream profile.
+	proxywasm.RemoveHttpRequestHeader(protocol.HeaderProtocolVersion)
+	proxywasm.RemoveHttpRequestHeader(protocol.HeaderMethod)
+	proxywasm.RemoveHttpRequestHeader(protocol.HeaderName)
+
+	if protocol.HasModernIdentityHeaders(transport) {
+		if transport.ProtocolVersion != "" &&
+			!protocol.IsLegacyVersion(protocol.Version(transport.ProtocolVersion)) &&
+			!protocol.IsModernVersion(protocol.Version(transport.ProtocolVersion)) {
+			utils.SendProtocolError(ctx, protocol.ID{}, protocol.UnsupportedVersion(protocol.Version(transport.ProtocolVersion), protocol.SupportedVersions()), "mcp_modern_unsupported_version")
+			return types.HeaderStopAllIterationAndWatermark
+		}
+		if protocolError := protocol.ValidateModernTransport(transport); protocolError != nil {
+			utils.SendProtocolError(ctx, protocol.ID{}, protocolError, "mcp_modern_transport_rejected")
+			return types.HeaderStopAllIterationAndWatermark
+		}
+		if !protocol.IsModernVersion(protocol.Version(transport.ProtocolVersion)) || transport.MCPMethod == "" {
+			utils.SendProtocolError(ctx, protocol.ID{}, protocol.HeaderMismatch(), "mcp_modern_incomplete_identity")
+			return types.HeaderStopAllIterationAndWatermark
+		}
+		if !ctx.HasRequestBody() {
+			utils.SendProtocolError(ctx, protocol.ID{}, protocol.InvalidRequest("request body is required"), "mcp_modern_missing_body")
+			return types.HeaderStopAllIterationAndWatermark
+		}
 	}
 
 	if ctx.Method() == "GET" {
@@ -781,13 +965,71 @@ func onHttpRequestHeaders(ctx wrapper.HttpContext, config McpServerConfig) types
 }
 
 func onHttpRequestBody(ctx wrapper.HttpContext, config McpServerConfig, body []byte) types.Action {
-	return utils.HandleJsonRpcMethod(ctx, body, config.methodHandlers)
+	transport, ok := ctx.GetContext(consts.CtxProtocolTransport).(protocol.Transport)
+	if !ok {
+		transport = protocol.Transport{Method: ctx.Method(), Authority: ctx.Host()}
+	}
+	request, protocolError := protocol.PrepareRequestWithPolicy(transport, body, func(method string) protocol.MethodPolicy {
+		return modernMethodPolicy(config, method)
+	})
+	if protocolError != nil {
+		id := protocol.ID{}
+		if request != nil {
+			id = request.Envelope.ID
+			ctx.SetContext(utils.CtxJsonRpcClientID, id)
+			// Identity and framing failures are rejected before notification policy.
+			// Unknown ordinary methods retain the existing empty acknowledgement.
+			ctx.SetContext(utils.CtxJsonRpcNotification, request.Era == protocol.EraModern && request.Envelope.Notification && protocolError.Code == protocol.CodeMethodNotFound)
+		}
+		utils.SendProtocolError(ctx, id, protocolError, "mcp_modern_request_rejected")
+		return types.ActionContinue
+	}
+	if request.Era == protocol.EraLegacy {
+		return utils.HandleJsonRpcMethod(ctx, body, config.methodHandlers)
+	}
+	ctx.SetContext(consts.CtxProtocolRequest, request)
+	return utils.HandleModernJsonRpcMethod(ctx, request, config.methodHandlers)
+}
+
+func modernMethodPolicy(config McpServerConfig, method string) protocol.MethodPolicy {
+	return protocol.MethodPolicy{Available: config.methodHandlers[method] != nil}
+}
+
+// ModernRequestContext returns the typed modern request contract for business
+// handlers and successor adapters. Legacy handlers never receive this value.
+func ModernRequestContext(ctx wrapper.HttpContext) (*protocol.RequestContext, bool) {
+	request, ok := ctx.GetContext(consts.CtxProtocolRequest).(*protocol.RequestContext)
+	return request, ok && request != nil && request.Era == protocol.EraModern
+}
+
+func bindModernToolCancellation(ctx wrapper.HttpContext, tool Tool) func() {
+	request, modern := ModernRequestContext(ctx)
+	cancellable, supportsCancellation := tool.(RequestScopedCancellableTool)
+	if !modern || !supportsCancellation {
+		return func() {}
+	}
+	return request.OnCancel(cancellable.Cancel)
 }
 
 func onHttpResponseHeaders(ctx wrapper.HttpContext, config McpServerConfig) types.Action {
 	// Check if this request initiated SSE channel (tools/list or tools/call with SSE transport)
 	// Only these requests need special SSE streaming response processing
 	if ctx.GetContext(CtxSSEProxyState) != nil {
+		if ctx.GetContext(CtxSSEProxyState) == SSEStateComplete {
+			return types.HeaderStopAllIterationAndWatermark
+		}
+		responseHeaders, _ := proxywasm.GetHttpResponseHeaders()
+		status, _ := autoHeader(responseHeaders, ":status")
+		if status == "401" || status == "403" {
+			code := 401
+			if status == "403" {
+				code = 403
+			}
+			ctx.SetContext(utils.CtxRoutedProxyResponse, true)
+			sendUpstreamAuthFailure(ctx, code, responseHeaders, "sse")
+			ctx.SetContext(CtxSSEProxyState, SSEStateComplete)
+			return types.HeaderStopAllIterationAndWatermark
+		}
 		// Check if response has a body
 		if ctx.HasResponseBody() {
 			// Pause streaming response for processing
@@ -797,6 +1039,7 @@ func onHttpResponseHeaders(ctx wrapper.HttpContext, config McpServerConfig) type
 		} else {
 			// No body, return error
 			utils.OnMCPResponseError(ctx, fmt.Errorf("no response body in SSE response"), utils.ErrInternalError, "mcp-proxy:sse:no_body")
+			finishSSERequest(ctx)
 			return types.HeaderStopAllIterationAndWatermark
 		}
 	}
@@ -806,6 +1049,9 @@ func onHttpResponseHeaders(ctx wrapper.HttpContext, config McpServerConfig) type
 }
 
 func onHttpStreamingResponseBody(ctx wrapper.HttpContext, config McpServerConfig, data []byte, endOfStream bool) []byte {
+	if request, ok := ModernRequestContext(ctx); ok && endOfStream {
+		defer request.Cancel()
+	}
 	// Check if this request initiated SSE channel (tools/list or tools/call with SSE transport)
 	// Only these requests need special SSE streaming response processing
 	if ctx.GetContext(CtxSSEProxyState) != nil {
@@ -814,4 +1060,14 @@ func onHttpStreamingResponseBody(ctx wrapper.HttpContext, config McpServerConfig
 
 	// For non-SSE streaming requests, return data as-is
 	return data
+}
+
+func onHttpStreamDone(ctx wrapper.HttpContext, config McpServerConfig) {
+	if exchange, ok := ctx.GetContext(CtxMcpAutoExchange).(*AutoExchange); ok {
+		exchange.closeStream()
+	}
+	finishProxyRequest(ctx)
+	if request, ok := ModernRequestContext(ctx); ok {
+		request.Cancel()
+	}
 }
