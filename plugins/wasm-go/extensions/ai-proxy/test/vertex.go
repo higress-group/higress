@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm"
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/higress-group/wasm-go/pkg/test"
 	"github.com/stretchr/testify/require"
@@ -1515,7 +1516,10 @@ func RunVertexOpenAICompatibleModeOnHttpResponseBodyTests(t *testing.T) {
 
 			// 设置流式请求体
 			requestBody := `{"model":"gemini-2.0-flash","messages":[{"role":"user","content":"test"}],"stream":true}`
-			host.CallOnHttpRequestBody([]byte(requestBody))
+			require.NoError(t, proxywasm.SetSharedData("vertex-us-central1-test-project-id-access-token",
+				[]byte(`{"token":"test-token","expireAt":4102444800}`), 0))
+			require.Equal(t, types.ActionContinue, host.CallOnHttpRequestBody([]byte(requestBody)))
+			require.NoError(t, host.SetProperty([]string{"response", "code_details"}, []byte("via_upstream")))
 
 			// 设置流式响应头
 			responseHeaders := [][2]string{
@@ -1524,21 +1528,19 @@ func RunVertexOpenAICompatibleModeOnHttpResponseBodyTests(t *testing.T) {
 			}
 			host.CallOnHttpResponseHeaders(responseHeaders)
 
-			// 模拟带有 Unicode 转义的流式响应（Vertex AI OpenAI-compatible API 可能返回的格式）
-			// \u4e2d\u6587 = 中文, \ud83c\udf7d = 🍽
-			chunkWithUnicode := `data: {"id":"chatcmpl-abc123","object":"chat.completion.chunk","created":1729986750,"model":"gemini-2.0-flash","choices":[{"index":0,"delta":{"role":"assistant","content":"\u4e2d\u6587 \ud83c\udf7d\ufe0f"},"finish_reason":null}]}`
-
-			// 处理流式响应体 - 应该透传，不改写合法 JSON 转义序列
-			action := host.CallOnHttpStreamingResponseBody([]byte(chunkWithUnicode), false)
-			require.Equal(t, types.ActionContinue, action)
-
-			// 验证 raw SSE 响应保持原样；客户端解析 JSON 后得到正常文本。
-			responseBody := host.GetResponseBody()
-			require.NotNil(t, responseBody)
-
-			responseStr := string(responseBody)
-			require.Equal(t, chunkWithUnicode, responseStr, "OpenAI-compatible stream response should pass through unchanged")
-			require.NotContains(t, responseStr, "�", "Pass-through must not introduce replacement characters")
+			// 将一个 Unicode 转义拆在两个 HTTP 分块中，保留 SSE 事件结束符。
+			chunks := []string{
+				`data: {"choices":[{"delta":{"content":"\ud83d\ude00 \u4e`,
+				`2d\u6587 \ud83c\udf7d\ufe0f \u0022q\u0022 a\u000ab \\u4e2d"}}]}` + "\n\n",
+			}
+			var response strings.Builder
+			for i, chunk := range chunks {
+				action := host.CallOnHttpStreamingResponseBody([]byte(chunk), i == len(chunks)-1)
+				require.Equal(t, types.ActionContinue, action)
+				body := host.GetResponseBody()
+				require.Equal(t, chunk, string(body), "chunk %d", i)
+				response.Write(body)
+			}
 
 			var parsed struct {
 				Choices []struct {
@@ -1547,8 +1549,8 @@ func RunVertexOpenAICompatibleModeOnHttpResponseBodyTests(t *testing.T) {
 					} `json:"delta"`
 				} `json:"choices"`
 			}
-			require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(responseStr, "data: ")), &parsed))
-			require.Equal(t, "中文 🍽️", parsed.Choices[0].Delta.Content)
+			require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(response.String(), "data: ")), &parsed))
+			require.Equal(t, "😀 中文 🍽️ \"q\" a\nb \\u4e2d", parsed.Choices[0].Delta.Content)
 		})
 
 		// 测试 Vertex OpenAI 兼容模式非流式响应处理（Unicode 转义透传）
@@ -1567,7 +1569,10 @@ func RunVertexOpenAICompatibleModeOnHttpResponseBodyTests(t *testing.T) {
 
 			// 设置请求体
 			requestBody := `{"model":"gemini-2.0-flash","messages":[{"role":"user","content":"test"}]}`
-			host.CallOnHttpRequestBody([]byte(requestBody))
+			require.NoError(t, proxywasm.SetSharedData("vertex-us-central1-test-project-id-access-token",
+				[]byte(`{"token":"test-token","expireAt":4102444800}`), 0))
+			require.Equal(t, types.ActionContinue, host.CallOnHttpRequestBody([]byte(requestBody)))
+			require.NoError(t, host.SetProperty([]string{"response", "code_details"}, []byte("via_upstream")))
 
 			// 设置响应头
 			responseHeaders := [][2]string{
@@ -1578,7 +1583,7 @@ func RunVertexOpenAICompatibleModeOnHttpResponseBodyTests(t *testing.T) {
 
 			// 模拟带有 Unicode 转义的响应体
 			// \u76c8\u5229\u80fd\u529b = 盈利能力, \ud83c\udf1f = 🌟
-			responseBodyWithUnicode := `{"id":"chatcmpl-abc123","object":"chat.completion","created":1729986750,"model":"gemini-2.0-flash","choices":[{"index":0,"message":{"role":"assistant","content":"\u76c8\u5229\u80fd\u529b\u5206\u6790 \ud83c\udf1f"},"finish_reason":"stop"}]}`
+			responseBodyWithUnicode := `{"id":"chatcmpl-abc123","object":"chat.completion","created":1729986750,"model":"gemini-2.0-flash","choices":[{"index":0,"message":{"role":"assistant","content":"\u76c8\u5229\u80fd\u529b\u5206\u6790 \ud83c\udf1f \u0022q\u0022 a\u000ab \\u4e2d"},"finish_reason":"stop"}]}`
 
 			// 处理响应体 - 应该透传，不改写合法 JSON 转义序列
 			action := host.CallOnHttpResponseBody([]byte(responseBodyWithUnicode))
@@ -1600,7 +1605,7 @@ func RunVertexOpenAICompatibleModeOnHttpResponseBodyTests(t *testing.T) {
 				} `json:"choices"`
 			}
 			require.NoError(t, json.Unmarshal(processedResponseBody, &parsed))
-			require.Equal(t, "盈利能力分析 🌟", parsed.Choices[0].Message.Content)
+			require.Equal(t, "盈利能力分析 🌟 \"q\" a\nb \\u4e2d", parsed.Choices[0].Message.Content)
 		})
 	})
 }
