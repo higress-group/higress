@@ -1349,8 +1349,20 @@ func (c *ProviderConfig) handleRequestBody(
 }
 
 func stripClaudeInternalMessageFields(body []byte, preserveMessageReasoningContent ...bool) []byte {
+	preserve := len(preserveMessageReasoningContent) > 0 && preserveMessageReasoningContent[0]
+	if result, ok := stripClaudeInternalFieldsOnePass(body, preserve); ok {
+		return result
+	}
+	return stripClaudeInternalMessageFieldsLegacy(body, preserve)
+}
+
+// stripClaudeInternalMessageFieldsLegacy is the original implementation. It issues one
+// sjson.DeleteBytes per field per message, and each call rescans (and, when the field exists,
+// copies) the whole body, so it costs O(fields x messages x len(body)). It is only used for
+// bodies that are not a valid JSON object, and as the reference implementation in tests.
+func stripClaudeInternalMessageFieldsLegacy(body []byte, preserveMessageReasoningContent bool) []byte {
 	result := body
-	for _, field := range []string{"claude_thinking", "claude_output_config", "claude_anthropic_beta"} {
+	for _, field := range claudeInternalTopLevelFields {
 		if updated, err := sjson.DeleteBytes(result, field); err == nil {
 			result = updated
 		}
@@ -1361,18 +1373,7 @@ func stripClaudeInternalMessageFields(body []byte, preserveMessageReasoningConte
 		return result
 	}
 
-	fields := []string{
-		"reasoning",
-		"reasoning_signature",
-		"reasoning_redacted_content",
-		"claude_content_blocks",
-		"claude_content_block_index",
-		"claude_content_block_stop",
-	}
-	if len(preserveMessageReasoningContent) == 0 || !preserveMessageReasoningContent[0] {
-		fields = append(fields, "reasoning_content")
-	}
-
+	fields := claudeInternalMessageFields(preserveMessageReasoningContent)
 	for _, field := range fields {
 		messages.ForEach(func(key, _ gjson.Result) bool {
 			if updated, err := sjson.DeleteBytes(result, fmt.Sprintf("messages.%d.%s", key.Int(), field)); err == nil {
@@ -1382,6 +1383,115 @@ func stripClaudeInternalMessageFields(body []byte, preserveMessageReasoningConte
 		})
 	}
 	return result
+}
+
+// claudeInternalTopLevelFields are request fields that ClaudeToOpenAIConverter uses to carry
+// Claude-only state through ai-proxy. They must not reach OpenAI-compatible upstreams.
+var claudeInternalTopLevelFields = []string{"claude_thinking", "claude_output_config", "claude_anthropic_beta"}
+
+// claudeInternalMessageFields returns the message-level fields that are stripped before a converted
+// Claude request is sent to an OpenAI-compatible upstream. reasoning_content is kept for providers
+// that accept it on request messages.
+func claudeInternalMessageFields(preserveMessageReasoningContent bool) []string {
+	fields := []string{
+		"reasoning",
+		"reasoning_signature",
+		"reasoning_redacted_content",
+		"claude_content_blocks",
+		"claude_content_block_index",
+		"claude_content_block_stop",
+	}
+	if !preserveMessageReasoningContent {
+		fields = append(fields, "reasoning_content")
+	}
+	return fields
+}
+
+// stripClaudeInternalFieldsOnePass removes the same fields as stripClaudeInternalMessageFieldsLegacy
+// in one pass over the body, so it costs O(len(body)) instead of O(fields x messages x len(body)).
+// With the legacy implementation a ~1 MB, tool-heavy conversation kept an Envoy worker thread busy
+// for 10-16 seconds (#5555).
+//
+// It returns ok=false, and the caller falls back to the legacy implementation, unless body is a
+// valid JSON object. For a valid JSON object the result equals the legacy result up to
+// insignificant whitespace, because it follows the gjson/sjson path semantics the legacy code
+// relies on:
+//   - a path such as "messages.3.reasoning" resolves to the first matching key, so only the first
+//     occurrence of each field is removed from an object, and only the first top-level "messages"
+//     member is processed, and only when its value is an array;
+//   - keys are compared after unescaping, as gjson does;
+//   - messages that are not objects, and values nested deeper than a message, are left alone.
+//
+// Kept members are copied byte for byte and in their original order. Only the whitespace between
+// the members of the rewritten top-level object, messages array and message objects is dropped.
+func stripClaudeInternalFieldsOnePass(body []byte, preserveMessageReasoningContent bool) ([]byte, bool) {
+	root := gjson.ParseBytes(body)
+	if !root.IsObject() || !json.Valid(body) {
+		return nil, false
+	}
+	messageFields := claudeInternalMessageFields(preserveMessageReasoningContent)
+	seenMessages := false
+	out := make([]byte, 0, len(body))
+	out = appendObjectWithout(out, root, claudeInternalTopLevelFields,
+		func(out []byte, key string, value gjson.Result) ([]byte, bool) {
+			if key != "messages" || seenMessages {
+				return out, false
+			}
+			seenMessages = true
+			if !value.IsArray() {
+				return out, false
+			}
+			out = append(out, '[')
+			first := true
+			value.ForEach(func(_, message gjson.Result) bool {
+				if !first {
+					out = append(out, ',')
+				}
+				first = false
+				if message.IsObject() {
+					out = appendObjectWithout(out, message, messageFields, nil)
+				} else {
+					out = append(out, message.Raw...)
+				}
+				return true
+			})
+			return append(out, ']'), true
+		})
+	return out, true
+}
+
+// appendObjectWithout appends the JSON object obj to out, leaving out the first member named by
+// each entry of drop (at most 32 entries). For every kept member, rewrite (if not nil) may append
+// a replacement value and return true; otherwise the raw value is copied.
+func appendObjectWithout(out []byte, obj gjson.Result, drop []string,
+	rewrite func(out []byte, key string, value gjson.Result) ([]byte, bool)) []byte {
+	var dropped uint32
+	first := true
+	out = append(out, '{')
+	obj.ForEach(func(key, value gjson.Result) bool {
+		name := key.String()
+		for i, field := range drop {
+			if name == field && dropped&(1<<i) == 0 {
+				dropped |= 1 << i
+				return true
+			}
+		}
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, key.Raw...)
+		out = append(out, ':')
+		if rewrite != nil {
+			if rewritten, ok := rewrite(out, name, value); ok {
+				out = rewritten
+				return true
+			}
+		}
+		out = append(out, value.Raw...)
+		return true
+	})
+	return append(out, '}')
 }
 
 func (c *ProviderConfig) handleRequestHeaders(provider Provider, ctx wrapper.HttpContext, apiName ApiName) {
