@@ -1,10 +1,22 @@
-# Immutable Go/Rust plugin release operation
+# Immutable managed plugin release operation
 
-This procedure applies only to official Go extensions in
-`plugins/wasm-go/extensions/` and official Rust extensions in
-`plugins/wasm-rust/extensions/`. C++, AssemblyScript, Go examples, Rust
-examples, and explicitly unmanaged downstream defaults are not republished or
-rewritten by this path.
+This procedure applies to official Go extensions in
+`plugins/wasm-go/extensions/`, official Rust extensions in
+`plugins/wasm-rust/extensions/`, and the nine default C++ plugins: `basic-auth`,
+`bot-detect`, `custom-response`, `hmac-auth`, `jwt-auth`, `key-auth`,
+`key-rate-limit`, `oauth`, and `request-block`. These C++ plugins use the same
+managed prepare → validate → promote → snapshot chain as Go/Rust. AssemblyScript,
+Go examples, Rust examples, and explicitly unmanaged downstream defaults are not
+republished or rewritten by this path.
+
+Managed history comes from the preceding snapshot's `history[]`. The first
+managed C++ 2.0.1 snapshot imported reviewed candidate identity—version, digest,
+candidate reference, artifact source commit, and input hash—together with the
+reviewed legacy history. Those archived manifests and their hash-bound proof
+files remain available for generic read-only import validation; they are not an
+executable release mode. The temporary `cpp-hotfix` dispatch and its fixed 2.0.1
+comparison base are retired. This documents only the generic mechanism and that
+reviewed first import, not proof of any later C++ version.
 
 ## Required administrative cutover
 

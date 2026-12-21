@@ -320,8 +320,6 @@ bool PluginRootContext::checkPlugin(
     const HmacAuthConfigRule& rule,
     std::optional<std::reference_wrapper<Wasm::Common::Http::QueryParams>>
         body_params) {
-  // Drop any client-supplied value so only this gateway's assertion survives.
-  removeRequestHeader("X-Mse-Consumer");
   if (ca_key.empty()) {
     LOG_DEBUG("empty key");
     deniedInvalidCaKey();
@@ -446,6 +444,10 @@ FilterHeadersStatus PluginContext::onRequestHeaders(uint32_t, bool) {
     return FilterHeadersStatus::Continue;
   }
   allow_set_ = config.second;
+  // Drop any client-supplied value before checkConsumer asserts this gateway's
+  // identity. Removing it later would also delete that asserted value, and on
+  // the form-body path it would happen only after the headers are processed.
+  removeRequestHeader("X-Mse-Consumer");
   // check if ca_key present in config and it's consumer_name is allowed
   if (!rootCtx->checkConsumer(ca_key_, config_.value(), allow_set_)) {
     return FilterHeadersStatus::StopIteration;

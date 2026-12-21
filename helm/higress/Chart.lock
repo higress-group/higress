@@ -1,9 +1,9 @@
 dependencies:
 - name: higress-core
   repository: file://../core
-  version: 2.2.6
+  version: 2.2.8
 - name: higress-console
   repository: https://higress.io/helm-charts/
-  version: 2.2.6
-digest: sha256:07e858498e274af78c6fdac5240b3d1f63341fad5dab815373fff90d7aaee4a2
-generated: "2026-11-10T02:57:03.804972411+08:00"
+  version: 2.2.8
+digest: sha256:791efdbb33eae7468b12816abbaa6328a92bc465808bcf8f37cd8c1c32ef7ba7
+generated: "2026-11-30T18:06:40.995456753+08:00"

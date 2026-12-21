@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -423,19 +424,38 @@ func getToolCallsFromBuffer(buffer *StreamingToolCallsBuffer) []ToolCall {
 		return nil
 	}
 
-	// Find max index to create properly sized slice
-	maxIndex := 0
-	for idx := range buffer.ToolCalls {
-		if idx > maxIndex {
-			maxIndex = idx
+	if len(buffer.ToolCalls) == 1 {
+		for index, tc := range buffer.ToolCalls {
+			if index >= 0 {
+				return []ToolCall{*tc}
+			}
 		}
+		return []ToolCall{}
 	}
 
 	result := make([]ToolCall, 0, len(buffer.ToolCalls))
-	for i := 0; i <= maxIndex; i++ {
-		if tc, exists := buffer.ToolCalls[i]; exists {
-			result = append(result, *tc)
+	// Probe only the entry count, never the maximum index. Contiguous indexes
+	// need no sorting or extra allocation.
+	for index := 0; index < len(buffer.ToolCalls); index++ {
+		tc, exists := buffer.ToolCalls[index]
+		if !exists {
+			break
 		}
+		result = append(result, *tc)
+	}
+	if len(result) == len(buffer.ToolCalls) {
+		return result
+	}
+	result = result[:0]
+	indexes := make([]int, 0, len(buffer.ToolCalls))
+	for index := range buffer.ToolCalls {
+		if index >= 0 {
+			indexes = append(indexes, index)
+		}
+	}
+	slices.Sort(indexes)
+	for _, index := range indexes {
+		result = append(result, *buffer.ToolCalls[index])
 	}
 	return result
 }

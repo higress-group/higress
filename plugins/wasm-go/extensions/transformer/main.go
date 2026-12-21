@@ -15,6 +15,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 
 	"regexp"
@@ -925,8 +926,6 @@ func (h kvHandler) handle(host, path string, kvs map[string][]string, mapSourceD
 			for _, rename := range kvtOp.renameKvtGroup {
 				oldKey, newKey := rename.oldKey, rename.newKey
 				if oldKey == newKey {
-					// 同名 rename 必须是无操作：先追加到自身再删除，会把字段整个删掉。
-					// header 名在解析时已统一小写，因此仅调整大小写的 rename 也落到这里。
 					continue
 				}
 				if ovs, ok := kvs[oldKey]; ok {
@@ -1073,15 +1072,12 @@ func (h jsonHandler) handle(host, path string, oriData []byte, mapSourceData map
 			for _, rename := range kvtOp.renameKvtGroup {
 				oldKey, newKey := rename.oldKey, rename.newKey
 				if oldKey == newKey {
-					// 同路径 rename 是无操作，避免写回后再删除同一路径。
 					continue
 				}
 				value := gjson.GetBytes(data, oldKey)
 				if !value.Exists() {
 					continue
 				}
-				// 用 Raw 原样写回：Value() 会把 JSON 数字转成 float64，
-				// 超出 2^53 的整数（如业务 ID）会被静默舍入（#5381）。
 				if data, err = sjson.SetRawBytes(data, newKey, []byte(value.Raw)); err != nil {
 					return nil, errors.Wrap(err, errRename.Error())
 				}
@@ -1154,28 +1150,25 @@ func (h jsonHandler) handle(host, path string, oriData []byte, mapSourceData map
 					continue
 				}
 
-				// oldValue exists
+				// Encode only the configured value. Re-encoding the old value
+				// would round numbers and change the original JSON tokens.
+				encoded, err := json.Marshal(convertedAppendValue)
+				if err != nil {
+					return nil, errors.Wrap(err, errAppend.Error())
+				}
+				var appended []byte
 				if oldValue.IsArray() {
-					if len(oldValue.Array()) == 0 {
-						if data, err = sjson.SetBytes(data, key, []interface{}{convertedAppendValue}); err != nil { // key: [appendValue]
-							return nil, errors.Wrap(err, errAppend.Error())
-						}
-						continue
-					}
-
-					// len(oldValue.Array()) != 0
-					oldValues := make([]interface{}, 0, len(oldValue.Array())+1)
-					for _, val := range oldValue.Array() {
-						oldValues = append(oldValues, val.Value())
-					}
-					if data, err = sjson.SetBytes(data, key, append(oldValues, convertedAppendValue)); err != nil { // key: [oldValue..., appendValue]
+					appended, err = sjson.SetRawBytes([]byte(oldValue.Raw), "-1", encoded)
+					if err != nil {
 						return nil, errors.Wrap(err, errAppend.Error())
 					}
-					continue
+				} else {
+					appended = []byte("[" + oldValue.Raw + "," + string(encoded) + "]")
 				}
-
-				// oldValue is not array
-				if data, err = sjson.SetBytes(data, key, []interface{}{oldValue.Value(), convertedAppendValue}); err != nil { // key: [oldValue, appendValue]
+				if !json.Valid(appended) {
+					return nil, errors.Wrap(errors.New("invalid JSON fragment"), errAppend.Error())
+				}
+				if data, err = sjson.SetRawBytes(data, key, appended); err != nil {
 					return nil, errors.Wrap(err, errAppend.Error())
 				}
 			}
@@ -1202,7 +1195,6 @@ func (h jsonHandler) handle(host, path string, oriData []byte, mapSourceData map
 						proxywasm.LogDebugf("map key:%s to key:%s success, value is: %v", fromKey, toKey, fromValue)
 					case "bodyJson":
 						if valueJson, ok := fromValue.(gjson.Result); ok {
-							// Raw 保留原始 JSON 表示，避免数值精度在 float64 转换中丢失。
 							if data, err = sjson.SetRawBytes(data, toKey, []byte(valueJson.Raw)); err != nil {
 								return nil, errors.Wrap(err, errMap.Error())
 							}
@@ -1226,49 +1218,33 @@ func (h jsonHandler) handle(host, path string, oriData []byte, mapSourceData map
 					continue
 				}
 
-				var dedupedVal interface{}
+				var raw string
 				switch strings.ToUpper(strategy) {
 				case "RETAIN_UNIQUE":
-					uniSet, uniques := make(map[string]struct{}), make([]interface{}, 0)
-					for _, v := range values {
-						vstr := v.String()
-						if _, ok := uniSet[vstr]; !ok {
-							uniSet[vstr] = struct{}{}
-							uniques = append(uniques, v.Value())
-						}
-					}
-					if len(uniques) == 1 {
-						dedupedVal = uniques[0] // key: uniques[0]
-					} else if len(uniques) > 1 {
-						dedupedVal = uniques // key: [uniques...]
-					}
-
+					raw = retainUniqueJSON(values)
 				case "RETAIN_LAST":
-					dedupedVal = values[len(values)-1].Value() // key: last
-				case "SPLIT_AND_RETAIN_FIRST":
-					if len(values) > 0 {
-						split := strings.Split(values[0].String(), ",")
-						if len(split) > 0 {
-							dedupedVal = split[0]
-						}
+					raw = values[len(values)-1].Raw
+				case "SPLIT_AND_RETAIN_FIRST", "SPLIT_AND_RETAIN_LAST":
+					parts := strings.Split(values[0].String(), ",")
+					selected := parts[0]
+					if strings.EqualFold(strategy, "SPLIT_AND_RETAIN_LAST") {
+						selected = parts[len(parts)-1]
 					}
-				case "SPLIT_AND_RETAIN_LAST":
-					if len(values) > 0 {
-						split := strings.Split(values[0].String(), ",")
-						if len(split) > 0 {
-							dedupedVal = split[len(split)-1]
-						}
+					if data, err = sjson.SetBytes(data, key, selected); err != nil {
+						return nil, errors.Wrap(err, errDedupe.Error())
 					}
-				case "RETAIN_FIRST":
-					fallthrough
+					continue
 				default:
-					dedupedVal = values[0].Value() // key: first
+					raw = values[0].Raw // RETAIN_FIRST
 				}
 
-				if dedupedVal == nil {
-					continue
+				// A selected null is the literal "null"; absent and empty inputs
+				// were handled above. Never write an invalid fragment as raw JSON.
+				fragment := []byte(raw)
+				if !json.Valid(fragment) {
+					return nil, errors.Wrap(errors.New("invalid JSON fragment"), errDedupe.Error())
 				}
-				if data, err = sjson.SetBytes(data, key, dedupedVal); err != nil {
+				if data, err = sjson.SetRawBytes(data, key, fragment); err != nil {
 					return nil, errors.Wrap(err, errDedupe.Error())
 				}
 			}

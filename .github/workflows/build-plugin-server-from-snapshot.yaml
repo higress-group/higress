@@ -84,13 +84,22 @@ jobs:
           (cd plugin-server && python3 -m unittest test_pull_plugins.py)
           plan="plugins/release/plans/$GATEWAY_VERSION.json"
           test -f "$plan"
+          snapshot_source=$(jq -er .sourceCommit "$SNAPSHOT_PATH")
+          test "$(jq -er .gatewayVersion "$plan")" = "$GATEWAY_VERSION"
+          test "$(jq -er .sourceCommit "$plan")" = "$snapshot_source"
+          previous=$(jq -er .previousRelease "$SNAPSHOT_PATH")
+          [[ "$previous" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           args=(verify-snapshot --root ../.. --catalog ../../plugins/release/catalog.json --snapshot "../../$SNAPSHOT_PATH" --plan "../../$plan" --committed-source "$HIGRESS_COMMIT" --resolve --oci-source candidate)
-          if [ -z "$(jq -r '.bootstrapEvidence.path // empty' "$SNAPSHOT_PATH")" ]; then
-            previous=$(jq -r '.previousRelease // empty' "$SNAPSHOT_PATH")
-            [[ "$previous" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          marker=$(jq -r '.bootstrapEvidence.path // empty' "$SNAPSHOT_PATH")
+          if [ -z "$marker" ]; then
             previous_path="plugins/release/snapshots/$previous.json"
             test -f "$previous_path"
             args+=(--previous "../../$previous_path")
+          else
+            [[ "$marker" =~ ^plugins/release/bootstrap-evidence/[0-9]+\.[0-9]+\.[0-9]+\.json$ ]]
+            test -f "$marker"
+            (cd tools/plugin-release && go run . bootstrap-snapshot --root ../.. --catalog ../../plugins/release/catalog.json --gateway-version "$previous" --source "$snapshot_source" --existing-evidence "../../$marker" --output /tmp/plugin-server-bootstrap-previous.json)
+            args+=(--previous /tmp/plugin-server-bootstrap-previous.json)
           fi
           (cd tools/plugin-release && go run . "${args[@]}")
       - name: Confirm dry-run boundary
@@ -238,11 +247,12 @@ jobs:
           done
           json_version=$(jq -r '.plugins[] | select(.consumers.pluginServer.inventoryKey == "json-converter") | .version' "$SNAPSHOT_PATH")
           fetch_wasm jsonrpc-converter "$json_version" /tmp/jsonrpc.wasm
-          lock=plugin-server/unmanaged-plugins.lock.json
-          locked=$(jq -c '.plugins["basic-auth"]' "$lock")
-          locked_path=$(jq -r .servedPath <<<"$locked"); locked_version=$(jq -r .servedVersion <<<"$locked")
-          fetch_wasm "$locked_path" "$locked_version" /tmp/unmanaged.wasm
-          test "$(sha256sum /tmp/unmanaged.wasm | awk '{print $1}')" = "$(jq -r .wasmSha256 <<<"$locked")"
+          python3 tools/plugin-release/verify_snapshot_http.py \
+            --snapshot "$SNAPSHOT_PATH" \
+            --inventory /tmp/snapshot-inventory.json \
+            --lock plugin-server/unmanaged-plugins.lock.json \
+            --base-url http://127.0.0.1:18080 \
+            --summary /tmp/plugin-http-summary.json
           if [ -z "$existing" ]; then docker buildx imagetools create --tag "$image" "$candidate@$candidate_digest"; fi
           test "$(docker buildx imagetools inspect "$image" --format '{{json .Manifest.Digest}}' | tr -d '"')" = "$candidate_digest"
           docker buildx imagetools inspect "$image" --raw > /tmp/public-index.json
