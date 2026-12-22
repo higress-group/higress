@@ -178,6 +178,15 @@ For Grok, the corresponding `type` is `grok`. It has no unique configuration fie
 
 For OpenRouter, the corresponding `type` is `openrouter`. It has no unique configuration fields.
 
+#### OpenCode
+
+For OpenCode, the corresponding `type` is `opencode`. It forwards to the OpenAI-compatible endpoints under `opencode.ai/inference/openai/v1` (chat completions, responses, embeddings, and models). `apiTokens` is mandatory and must contain the raw API key without the `Bearer ` prefix; the plugin sends `Authorization: Bearer <apiToken>`. Client headers such as `x-opencode-session` are passed through to the upstream.
+
+| Name               | Data Type | Requirement | Default                | Description                                                                                                                                                                          |
+|--------------------|-----------|-------------|------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `opencodeDomain`   | string    | Optional    | `opencode.ai`          | Overrides the OpenCode upstream hostname (hostname only, with optional port; no scheme or path). The shared `providerDomain` overrides `opencodeDomain` when both are set. |
+| `opencodeBasePath` | string    | Optional    | `/inference/openai/v1` | Replaces the full versioned base path. No `/v1` is appended automatically; capability paths are built as `{opencodeBasePath}/<endpoint>`. |
+
 #### Fireworks AI
 
 For Fireworks AI, the corresponding `type` is `fireworks`. It has no unique configuration fields.

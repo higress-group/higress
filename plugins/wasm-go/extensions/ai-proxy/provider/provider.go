@@ -159,6 +159,7 @@ const (
 	providerTypeVertex     = "vertex"
 	providerTypeTriton     = "triton"
 	providerTypeOpenRouter = "openrouter"
+	providerTypeOpenCode   = "opencode"
 	providerTypeLongcat    = "longcat"
 	providerTypeFireworks  = "fireworks"
 	providerTypeGaladriel  = "galadriel"
@@ -266,6 +267,7 @@ var (
 		providerTypeVertex:     &vertexProviderInitializer{},
 		providerTypeTriton:     &tritonProviderInitializer{},
 		providerTypeOpenRouter: &openrouterProviderInitializer{},
+		providerTypeOpenCode:   &opencodeProviderInitializer{},
 		providerTypeLongcat:    &longcatProviderInitializer{},
 		providerTypeFireworks:  &fireworksProviderInitializer{},
 		providerTypeGaladriel:  &galadrielProviderInitializer{},
@@ -514,6 +516,12 @@ type ProviderConfig struct {
 	// @Title zh-CN 合并连续同角色消息
 	// @Description zh-CN 开启后，若请求的 messages 中存在连续的同角色消息（如连续两条 user 消息），将其内容合并为一条，以满足要求严格轮流交替（user→assistant→user→...）的模型服务商的要求。
 	mergeConsecutiveMessages bool `required:"false" yaml:"mergeConsecutiveMessages" json:"mergeConsecutiveMessages"`
+	// @Title zh-CN OpenCode 服务域名
+	// @Description zh-CN 仅适用于OpenCode服务，默认转发域名为 opencode.ai
+	opencodeDomain string `required:"false" yaml:"opencodeDomain" json:"opencodeDomain"`
+	// @Title zh-CN OpenCode 服务基础路径
+	// @Description zh-CN 仅适用于OpenCode服务，默认转发路径前缀为 /inference/openai/v1
+	opencodeBasePath string `required:"false" yaml:"opencodeBasePath" json:"opencodeBasePath"`
 	// @Title zh-CN 通用 Provider 域名
 	// @Description zh-CN 通用的 Provider 服务域名配置，适用于所有 Provider。当配置此字段时，将优先使用此域名覆盖默认的硬编码域名。常用于代理服务器场景
 	providerDomain string `required:"false" yaml:"providerDomain" json:"providerDomain"`
@@ -779,6 +787,8 @@ func (c *ProviderConfig) FromJson(json gjson.Result) {
 		}
 	}
 	c.mergeConsecutiveMessages = json.Get("mergeConsecutiveMessages").Bool()
+	c.opencodeDomain = json.Get("opencodeDomain").String()
+	c.opencodeBasePath = json.Get("opencodeBasePath").String()
 	c.providerDomain = json.Get("providerDomain").String()
 	c.promoteThinkingOnEmpty = json.Get("promoteThinkingOnEmpty").Bool()
 	c.logUpstreamErrorResponseBody = json.Get("logUpstreamErrorResponseBody").Bool()
