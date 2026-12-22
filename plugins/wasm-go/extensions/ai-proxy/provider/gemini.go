@@ -359,8 +359,8 @@ type geminiChatGenerationConfig struct {
 	MaxOutputTokens    int                   `json:"maxOutputTokens,omitempty"`
 	CandidateCount     int                   `json:"candidateCount,omitempty"`
 	StopSequences      []string              `json:"stopSequences,omitempty"`
-	PresencePenalty    int64                 `json:"presencePenalty,omitempty"`
-	FrequencyPenalty   int64                 `json:"frequencyPenalty,omitempty"`
+	PresencePenalty    float64               `json:"presencePenalty,omitempty"`
+	FrequencyPenalty   float64               `json:"frequencyPenalty,omitempty"`
 	ResponseModalities []string              `json:"responseModalities,omitempty"`
 	NegativePrompt     string                `json:"negativePrompt,omitempty"`
 	ThinkingConfig     *geminiThinkingConfig `json:"thinkingConfig,omitempty"`
@@ -427,8 +427,8 @@ func (g *geminiProvider) buildGeminiChatRequest(request *chatCompletionRequest) 
 			Temperature:        request.Temperature,
 			TopP:               request.TopP,
 			MaxOutputTokens:    request.MaxTokens,
-			PresencePenalty:    int64(request.PresencePenalty),
-			FrequencyPenalty:   int64(request.FrequencyPenalty),
+			PresencePenalty:    request.PresencePenalty,
+			FrequencyPenalty:   request.FrequencyPenalty,
 			Logprobs:           request.Logprobs,
 			ResponseModalities: request.Modalities,
 		},
