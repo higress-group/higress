@@ -9,7 +9,6 @@ import (
 	_ "github.com/alibaba/higress/plugins/golang-filter/mcp-server/servers/higress/higress-ops"
 	_ "github.com/alibaba/higress/plugins/golang-filter/mcp-server/servers/rag"
 	_ "github.com/alibaba/higress/plugins/golang-filter/mcp-server/servers/tool-search"
-	mcp_session "github.com/alibaba/higress/plugins/golang-filter/mcp-session"
 	"github.com/alibaba/higress/plugins/golang-filter/mcp-session/common"
 	xds "github.com/cncf/xds/go/xds/type/v3"
 	"github.com/envoyproxy/envoy/contrib/golang/common/go/api"
@@ -22,8 +21,8 @@ const (
 )
 
 type SSEServerWrapper struct {
-	BaseServer   *common.SSEServer
-	HostMatchers []common.HostMatcher // Pre-parsed host matchers for efficient matching
+	common.ServerRoute
+	BaseServer *common.SSEServer // nil reserves a declared but unavailable route
 	// AuthUsername/AuthPassword hold the HTTP Basic credentials required to
 	// reach this server. An empty AuthUsername means authentication is disabled.
 	AuthUsername string
@@ -36,7 +35,9 @@ type config struct {
 
 func (c *config) Destroy() {
 	for _, server := range c.servers {
-		server.BaseServer.Close()
+		if server.BaseServer != nil {
+			server.BaseServer.Close()
+		}
 	}
 }
 
@@ -47,115 +48,81 @@ func (p *Parser) Parse(any *anypb.Any, callbacks api.ConfigCallbackHandler) (int
 	if err := any.UnmarshalTo(configStruct); err != nil {
 		return nil, err
 	}
-	v := configStruct.Value
+	v := configStruct.Value.AsMap()
 
 	conf := &config{
 		servers: make([]*SSEServerWrapper, 0),
 	}
 
-	serverConfigs, ok := v.AsMap()["servers"].([]interface{})
+	serverConfigs, ok := v["servers"].([]interface{})
 	if !ok {
 		api.LogDebug("No servers are configured")
 		return conf, nil
 	}
 
-	var parseErrors []string
-	for index, rawServerConfig := range serverConfigs {
-		serverConfigMap, ok := rawServerConfig.(map[string]interface{})
+	suffix, _ := v["sse_path_suffix"].(string)
+	if suffix == "" {
+		suffix = "/sse"
+	}
+	for index, raw := range serverConfigs {
+		entry, _ := raw.(map[string]interface{})
+		route, ok := common.ParseServerRoute(entry)
 		if !ok {
-			msg := fmt.Sprintf("server config at index %d must be an object", index)
-			parseErrors = append(parseErrors, msg)
-			api.LogWarnf("mcp-server: skipped invalid entry at index %d: %s", index, msg)
+			api.LogWarnf("mcp-server: cannot identify route at index %d", index)
 			continue
 		}
 
-		serverType, ok := serverConfigMap["type"].(string)
-		if !ok {
-			msg := fmt.Sprintf("server config at index %d type is not set", index)
-			parseErrors = append(parseErrors, msg)
-			api.LogWarnf("mcp-server: skipped invalid entry at index %d: %s", index, msg)
-			continue
-		}
-
-		serverPath, ok := serverConfigMap["path"].(string)
-		if !ok {
-			msg := fmt.Sprintf("server %s path is not set", serverType)
-			parseErrors = append(parseErrors, msg)
-			api.LogWarnf("mcp-server: skipped invalid entry at index %d: %s", index, msg)
-			continue
-		}
-
-		// Parse domain list directly into HostMatchers for efficient matching
-		var hostMatchers []common.HostMatcher
-		if domainList, ok := serverConfigMap["domain_list"].([]interface{}); ok {
-			hostMatchers = make([]common.HostMatcher, 0, len(domainList))
-			for _, domain := range domainList {
-				if domainStr, ok := domain.(string); ok {
-					hostMatchers = append(hostMatchers, common.ParseHostPattern(domainStr))
-				}
-			}
-		} else {
-			// Default to match all domains
-			hostMatchers = []common.HostMatcher{common.ParseHostPattern("*")}
-		}
-
-		serverName, ok := serverConfigMap["name"].(string)
-		if !ok {
-			msg := fmt.Sprintf("server %s name is not set", serverType)
-			parseErrors = append(parseErrors, msg)
-			api.LogWarnf("mcp-server: skipped invalid entry at index %d: %s", index, msg)
-			continue
-		}
-		server := common.GlobalRegistry.NewServerConfig(serverType)
-
-		if server == nil {
-			msg := fmt.Sprintf("server %s is not registered", serverType)
-			parseErrors = append(parseErrors, msg)
-			api.LogWarnf("mcp-server: skipped invalid entry at index %d: %s", index, msg)
-			continue
-		}
-		innerCfg, ok := serverConfigMap["config"].(map[string]interface{})
-		if !ok {
-			api.LogDebug(fmt.Sprintf("No config provided for server %s", serverType))
-		}
-
-		err := server.ParseConfig(innerCfg)
-		if err != nil {
-			msg := fmt.Sprintf("server %s failed to parse config: %v", serverName, err)
-			parseErrors = append(parseErrors, msg)
-			api.LogWarnf("mcp-server: skipped invalid entry at index %d: %s", index, msg)
-			continue
-		}
-
-		serverInstance, err := server.NewServer(serverName)
-		if err != nil {
-			msg := fmt.Sprintf("server %s failed to initialize MCP Server: %v", serverName, err)
-			parseErrors = append(parseErrors, msg)
-			api.LogWarnf("mcp-server: skipped invalid entry at index %d: %s", index, msg)
-			continue
-		}
-
-		wrapper := &SSEServerWrapper{
-			BaseServer: common.NewSSEServer(serverInstance,
-				common.WithSSEEndpoint(fmt.Sprintf("%s%s", serverPath, mcp_session.GlobalSSEPathSuffix)),
-				common.WithMessageEndpoint(serverPath)),
-			HostMatchers: hostMatchers,
-		}
-
-		// Servers that require HTTP Basic auth expose their credentials via the
-		// BasicAuthProvider interface; the filter enforces them per request.
-		if authProvider, ok := server.(common.BasicAuthProvider); ok {
-			wrapper.AuthUsername, wrapper.AuthPassword = authProvider.GetBasicAuthCredentials()
-		}
-
+		// Reserve the route before lookup, validation or initialization. A
+		// broken server must not fall through to another server or the router.
+		wrapper := &SSEServerWrapper{ServerRoute: route}
 		conf.servers = append(conf.servers, wrapper)
-		api.LogDebug(fmt.Sprintf("Registered MCP Server: %s", serverType))
+		if err := wrapper.load(entry, suffix); err != nil {
+			api.LogWarnf("mcp-server: unavailable server at index %d: %v", index, err)
+		}
 	}
-	if len(parseErrors) > 0 {
-		api.LogWarnf("mcp-server: some servers failed to load and were skipped: %v", parseErrors)
-	}
-
 	return conf, nil
+}
+
+func (s *SSEServerWrapper) load(entry map[string]any, suffix string) error {
+	serverName, _ := entry["name"].(string)
+	serverType, _ := entry["type"].(string)
+	if serverName == "" || serverType == "" {
+		return fmt.Errorf("server name and type are required")
+	}
+	server := common.GlobalRegistry.NewServerConfig(serverType)
+	if server == nil {
+		return fmt.Errorf("server type %s is not registered", serverType)
+	}
+	innerCfg, _ := entry["config"].(map[string]any)
+	if err := server.ParseConfig(innerCfg); err != nil {
+		return fmt.Errorf("server %s failed to parse config: %w", serverName, err)
+	}
+	instance, err := server.NewServer(serverName)
+	if err != nil {
+		return fmt.Errorf("server %s failed to initialize: %w", serverName, err)
+	}
+	if instance == nil {
+		return fmt.Errorf("server %s returned no instance", serverName)
+	}
+	s.BaseServer = common.NewSSEServer(instance,
+		common.WithSSEEndpoint(s.Path+suffix), common.WithMessageEndpoint(s.Path))
+	if auth, ok := server.(common.BasicAuthProvider); ok {
+		s.AuthUsername, s.AuthPassword = auth.GetBasicAuthCredentials()
+	}
+	return nil
+}
+
+// Prefer the most specific path, including reservations. On a duplicate
+// match of equal specificity, an unavailable entry takes precedence.
+func (c *config) match(host, path string) *SSEServerWrapper {
+	var best *SSEServerWrapper
+	for _, s := range c.servers {
+		if s.Matches(host, path) && (best == nil || len(s.Path) > len(best.Path) ||
+			len(s.Path) == len(best.Path) && s.BaseServer == nil) {
+			best = s
+		}
+	}
+	return best
 }
 
 func (p *Parser) Merge(parent interface{}, child interface{}) interface{} {

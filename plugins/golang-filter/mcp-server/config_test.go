@@ -11,6 +11,13 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
+// The DB reconnect goroutine can still be logging after a test returns.
+// Install one Envoy logger before starting any servers.
+func TestMain(m *testing.M) {
+	api.SetCommonCAPI(&mockCommonCAPI{})
+	m.Run()
+}
+
 type mockCommonCAPI struct{}
 
 func (m *mockCommonCAPI) Log(api.LogType, string) {}
@@ -60,8 +67,7 @@ func (c *pollutingMCPServerConfig) NewServer(serverName string) (*common.MCPServ
 	return common.NewMCPServer(serverName, "test"), nil
 }
 
-func TestParserParseSkipsInvalidServerAndKeepsValidServers(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
+func TestParserParseReservesInvalidServerAndKeepsValidServers(t *testing.T) {
 	common.GlobalRegistry.RegisterServer("test-valid", &testMCPServerConfig{})
 	t.Cleanup(func() { common.GlobalRegistry.UnregisterServer("test-valid") })
 	common.GlobalRegistry.RegisterServer("test-invalid", &testMCPServerConfig{parseErr: errors.New("bad config")})
@@ -89,13 +95,12 @@ func TestParserParseSkipsInvalidServerAndKeepsValidServers(t *testing.T) {
 	conf := parsed.(*config)
 	defer conf.Destroy()
 
-	if len(conf.servers) != 1 {
-		t.Fatalf("expected exactly one valid server to load, got %d", len(conf.servers))
+	if len(conf.servers) != 2 || conf.servers[0].BaseServer == nil || conf.servers[1].BaseServer != nil {
+		t.Fatal("expected a loaded server and a reserved route")
 	}
 }
 
 func TestParserParseSkipsInvalidServerEntry(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
 	common.GlobalRegistry.RegisterServer("test-valid-entry", &testMCPServerConfig{})
 	t.Cleanup(func() { common.GlobalRegistry.UnregisterServer("test-valid-entry") })
 
@@ -123,7 +128,6 @@ func TestParserParseSkipsInvalidServerEntry(t *testing.T) {
 }
 
 func TestParserParseUsesFreshServerConfigForEachEntry(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
 	common.GlobalRegistry.RegisterServer("test-fresh-entry", &pollutingMCPServerConfig{})
 	t.Cleanup(func() { common.GlobalRegistry.UnregisterServer("test-fresh-entry") })
 
@@ -154,8 +158,8 @@ func TestParserParseUsesFreshServerConfigForEachEntry(t *testing.T) {
 	conf := parsed.(*config)
 	defer conf.Destroy()
 
-	if len(conf.servers) != 1 {
-		t.Fatalf("expected exactly one valid server to load, got %d", len(conf.servers))
+	if len(conf.servers) != 2 || conf.servers[0].BaseServer != nil || conf.servers[1].BaseServer == nil {
+		t.Fatal("expected a reserved route and a loaded server")
 	}
 }
 

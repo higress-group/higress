@@ -163,6 +163,7 @@ type golangPluginConfig struct {
 // always emitted, matching what mcp-session's ParseMatchList expects;
 // server_name is omitted when the rule has no server identity.
 type mcpSessionMatchRule struct {
+	Builtin           bool   `json:"builtin,omitempty"`
 	ServerName        string `json:"server_name,omitempty"`
 	MatchRuleDomain   string `json:"match_rule_domain"`
 	MatchRulePath     string `json:"match_rule_path"`
@@ -179,7 +180,15 @@ type mcpSessionRedisConfig struct {
 	DB       int    `json:"db"`
 }
 
+// Only routing information is needed to defer built-in SSE handshakes.
+// Keep credentials and backend settings in the server filter.
+type mcpBuiltinRoute struct {
+	Path       string   `json:"path"`
+	DomainList []string `json:"domain_list,omitempty"`
+}
+
 type mcpSessionPluginValue struct {
+	BuiltinRoutes []mcpBuiltinRoute      `json:"builtin_routes,omitempty"`
 	Redis         *mcpSessionRedisConfig `json:"redis"`
 	SSEPathSuffix string                 `json:"sse_path_suffix"`
 	MatchList     []mcpSessionMatchRule  `json:"match_list"`
@@ -196,7 +205,8 @@ type mcpServerEntry struct {
 }
 
 type mcpServerPluginValue struct {
-	Servers []mcpServerEntry `json:"servers"`
+	SSEPathSuffix string           `json:"sse_path_suffix,omitempty"`
+	Servers       []mcpServerEntry `json:"servers"`
 }
 
 func newGolangFilterConfig(pluginName string, value interface{}) golangFilterConfig {
@@ -435,7 +445,7 @@ func (m *McpServerController) GetMcpServer() *McpServer {
 
 func (m *McpServerController) AddOrUpdateHigressConfig(name util.ClusterNamespacedName, old *HigressConfig, new *HigressConfig) error {
 	if err := validMcpServer(new.McpServer); err != nil {
-		IngressLog.Errorf("data:%+v convert to mcp server, error: %+v", new.McpServer, err)
+		IngressLog.Errorf("invalid MCP server configuration: %v", err)
 		return nil
 	}
 
@@ -630,6 +640,7 @@ func (m *McpServerController) constructMcpSessionStruct(mcp *McpServer) (string,
 			}
 			for _, domain := range domains {
 				matchList = append(matchList, mcpSessionMatchRule{
+					Builtin:           server.Builtin,
 					ServerName:        server.Name,
 					MatchRuleDomain:   domain,
 					MatchRulePath:     server.PathMatchValue,
@@ -645,6 +656,10 @@ func (m *McpServerController) constructMcpSessionStruct(mcp *McpServer) (string,
 	value := mcpSessionPluginValue{
 		SSEPathSuffix: mcp.SSEPathSuffix,
 		MatchList:     matchList,
+	}
+
+	for _, server := range mcp.Servers {
+		value.BuiltinRoutes = append(value.BuiltinRoutes, mcpBuiltinRoute{Path: server.Path, DomainList: server.DomainList})
 	}
 
 	// Build redis configuration
@@ -696,7 +711,7 @@ func (m *McpServerController) constructMcpServerStruct(mcp *McpServer) (string, 
 	}
 
 	// Build complete configuration structure for EXTENSION_CONFIG
-	return marshalGolangFilterConfig(mcpServerPluginName, mcpServerPluginValue{Servers: servers})
+	return marshalGolangFilterConfig(mcpServerPluginName, mcpServerPluginValue{Servers: servers, SSEPathSuffix: mcp.SSEPathSuffix})
 }
 
 func marshalGolangFilterConfig(pluginName string, value interface{}) (string, error) {

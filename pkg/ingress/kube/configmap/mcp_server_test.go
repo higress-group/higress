@@ -952,3 +952,36 @@ func TestMcpServerController_constructMcpServerStruct(t *testing.T) {
 		})
 	}
 }
+
+func TestBuiltinMcpSessionRoutesExcludeCredentials(t *testing.T) {
+	controller := &McpServerController{}
+	controller.RegisterMcpServerProvider(&staticMcpServerProvider{servers: []*mcpserver.McpServer{{
+		Builtin: true, Name: "db-ingress", Domains: []string{"db.example"}, PathMatchType: "prefix", PathMatchValue: "/db",
+	}}})
+	cfg := &McpServer{
+		SSEPathSuffix: "/events",
+		Servers: []*SSEServer{{
+			Name: "mysql", Type: "database", Path: "/db", DomainList: []string{"db.example"},
+			Config: map[string]interface{}{"username": "client", "password": "private", "dsn": "db-connection"},
+		}},
+	}
+	session, err := controller.constructMcpSessionStruct(cfg)
+	require.NoError(t, err)
+	var filter struct {
+		PluginConfig struct {
+			Value mcpSessionPluginValue `json:"value"`
+		} `json:"plugin_config"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(session), &filter))
+	assert.Equal(t, []mcpBuiltinRoute{{Path: "/db", DomainList: []string{"db.example"}}}, filter.PluginConfig.Value.BuiltinRoutes)
+	require.Len(t, filter.PluginConfig.Value.MatchList, 1)
+	assert.True(t, filter.PluginConfig.Value.MatchList[0].Builtin)
+	assert.Equal(t, "/events", filter.PluginConfig.Value.SSEPathSuffix)
+	for _, value := range []string{"client", "private", "db-connection"} {
+		assert.NotContains(t, session, value)
+	}
+	server, err := controller.constructMcpServerStruct(cfg)
+	require.NoError(t, err)
+	assert.Contains(t, server, `"sse_path_suffix":"/events"`)
+	assert.Contains(t, server, `"password":"private"`)
+}

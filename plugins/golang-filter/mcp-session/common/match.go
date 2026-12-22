@@ -41,6 +41,7 @@ type HostMatcher struct {
 
 // MatchRule defines the structure for a matching rule
 type MatchRule struct {
+	Builtin           bool         `json:"builtin,omitempty"`   // Require authorization by mcp-server even during config updates.
 	ServerName        string       `json:"server_name"`         // MCP server that owns this rule, when known
 	MatchRuleDomain   string       `json:"match_rule_domain"`   // Domain pattern, supports wildcards
 	MatchRulePath     string       `json:"match_rule_path"`     // Path pattern to match
@@ -57,6 +58,7 @@ func ParseMatchList(matchListConfig []interface{}) []MatchRule {
 	for _, item := range matchListConfig {
 		if ruleMap, ok := item.(map[string]interface{}); ok {
 			rule := MatchRule{}
+			rule.Builtin, _ = ruleMap["builtin"].(bool)
 			if serverName, ok := ruleMap["server_name"].(string); ok {
 				rule.ServerName = serverName
 			}
@@ -204,6 +206,9 @@ func matchDomainWithMatcher(domain string, hostMatcher HostMatcher) bool {
 
 // matchDomainAndPath checks if both domain and path match the rule
 func matchDomainAndPath(domain, path string, rule MatchRule) bool {
+	if rule.Builtin && rule.MatchRuleType == PrefixMatch {
+		return matchDomainWithMatcher(domain, rule.HostMatcher) && pathSegmentPrefix(path, rule.MatchRulePath)
+	}
 	return matchDomainWithMatcher(domain, rule.HostMatcher) &&
 		matchPattern(rule.MatchRulePath, path, rule.MatchRuleType)
 }

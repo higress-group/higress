@@ -1416,3 +1416,38 @@ func assertDestinationRuleTLSMode(t *testing.T, rules map[string]*networking.Des
 		t.Fatalf("%s tls mode mismatch, want %s, got %s", host, want.String(), got)
 	}
 }
+
+func TestProtectDatabaseMcpRoute(t *testing.T) {
+	for _, tc := range []struct {
+		enabled, serverType string
+		protect             bool
+	}{
+		{"true", "DATABASE", true},
+		{"true", "DIRECT_ROUTE", false},
+		{"true", "", false},
+		{"", "DATABASE", false},
+	} {
+		t.Run(tc.enabled+"-"+tc.serverType, func(t *testing.T) {
+			route := &networking.HTTPRoute{
+				Name:    "mysql",
+				Route:   []*networking.HTTPRouteDestination{{Destination: &networking.Destination{Host: "mysql"}}},
+				Rewrite: &networking.HTTPRewrite{Uri: "/"},
+			}
+			original := proto.Clone(route)
+			cfg := &config.Config{}
+			cfg.Annotations = map[string]string{"higress.io/mcp-server": tc.enabled}
+			cfg.Labels = map[string]string{"higress.io/mcp-server-type": tc.serverType}
+			protectDatabaseMcpRoute(&common.WrapperHTTPRoute{
+				HTTPRoute: route, WrapperConfig: &common.WrapperConfig{Config: cfg},
+			})
+			if !tc.protect {
+				require.True(t, proto.Equal(route, original))
+				return
+			}
+			require.Equal(t, "mysql", route.Name)
+			require.Empty(t, route.Route)
+			require.Nil(t, route.Rewrite)
+			require.EqualValues(t, 503, route.GetDirectResponse().GetStatus())
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -29,6 +30,7 @@ type filter struct {
 
 	req                *http.Request
 	serverName         string
+	builtinHandshake   bool
 	proxyURL           *url.URL
 	matchedRule        common.MatchRule
 	needProcess        bool
@@ -78,7 +80,11 @@ func (f *filter) processMcpRequestHeaders(header api.RequestHeaderMap, endStream
 func (f *filter) processMcpRequestHeadersForRestUpstream(header api.RequestHeaderMap, endStream bool) api.StatusType {
 	method := f.req.Method
 	requestUrl := f.req.URL
-	if !strings.HasSuffix(requestUrl.Path, GlobalSSEPathSuffix) {
+	suffix := f.config.ssePathSuffix
+	if suffix == "" {
+		suffix = defaultSSEPathSuffix
+	}
+	if !strings.HasSuffix(requestUrl.Path, suffix) {
 		f.proxyURL = requestUrl
 		if method == http.MethodPost && f.config.sessionRegistry != nil {
 			if sessionID := requestUrl.Query().Get("sessionId"); sessionID != "" {
@@ -108,7 +114,7 @@ func (f *filter) processMcpRequestHeadersForRestUpstream(header api.RequestHeade
 		f.callbacks.DecoderFilterCallbacks().SendLocalReply(http.StatusMethodNotAllowed, "Method not allowed", nil, 0, "")
 	} else {
 		// to support the query param in Message Endpoint
-		trimmed := strings.TrimSuffix(requestUrl.Path, GlobalSSEPathSuffix)
+		trimmed := strings.TrimSuffix(requestUrl.Path, suffix)
 		if rq := requestUrl.RawQuery; rq != "" {
 			trimmed += "?" + rq
 		}
@@ -117,11 +123,21 @@ func (f *filter) processMcpRequestHeadersForRestUpstream(header api.RequestHeade
 		// MCPServer is shared (thread-safe), but SSEServer must be per-request (contains request-specific messageEndpoint)
 		f.sseServer = common.NewSSEServer(f.config.sharedMCPServer,
 			common.WithServerName(f.matchedRule.SessionServerName()),
-			common.WithSSEEndpoint(GlobalSSEPathSuffix),
+			common.WithSSEEndpoint(suffix),
 			common.WithMessageEndpoint(trimmed),
 			common.WithRedisClient(f.config.redisClient),
 			common.WithSessionRegistry(f.config.sessionRegistry))
 		f.serverName = f.sseServer.GetServerName()
+		// A database Ingress can outlive its server entry. Defer to mcp-server
+		// or the route's local 503 until the new configuration arrives.
+		f.builtinHandshake = f.matchedRule.Builtin || slices.ContainsFunc(f.config.builtinRoutes, func(route common.ServerRoute) bool {
+			return route.Matches(requestUrl.Host, requestUrl.Path)
+		})
+		if f.builtinHandshake {
+			f.callbacks.StreamInfo().FilterState().SetString(common.BuiltinSSEState, requestUrl.Path,
+				api.StateTypeMutable, api.LifeSpanFilterChain, api.None)
+			return api.Continue
+		}
 		body := "SSE connection create"
 		f.callbacks.DecoderFilterCallbacks().SendLocalReply(http.StatusOK, body, nil, 0, "")
 	}
@@ -166,6 +182,13 @@ func (f *filter) EncodeHeaders(header api.ResponseHeaderMap, endStream bool) api
 		return api.Continue
 	}
 	if f.serverName != "" {
+		if f.builtinHandshake {
+			status, _ := header.Status()
+			if status != http.StatusOK || f.callbacks.StreamInfo().FilterState().GetString(common.BuiltinSSEState) != common.BuiltinSSEAccepted {
+				f.skipResponseBody = true
+				return api.Continue
+			}
+		}
 		if f.config.redisClient != nil {
 			header.Set("Content-Type", "text/event-stream")
 			header.Set("Cache-Control", "no-cache")
