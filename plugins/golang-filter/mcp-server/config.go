@@ -66,7 +66,7 @@ func (p *Parser) Parse(any *anypb.Any, callbacks api.ConfigCallbackHandler) (int
 	}
 	for index, raw := range serverConfigs {
 		entry, _ := raw.(map[string]interface{})
-		route, ok := common.ParseServerRoute(entry)
+		route, ok := common.ParseServerRoute(entry, suffix)
 		if !ok {
 			api.LogWarnf("mcp-server: cannot identify route at index %d", index)
 			continue
@@ -76,14 +76,14 @@ func (p *Parser) Parse(any *anypb.Any, callbacks api.ConfigCallbackHandler) (int
 		// broken server must not fall through to another server or the router.
 		wrapper := &SSEServerWrapper{ServerRoute: route}
 		conf.servers = append(conf.servers, wrapper)
-		if err := wrapper.load(entry, suffix); err != nil {
+		if err := wrapper.load(entry); err != nil {
 			api.LogWarnf("mcp-server: unavailable server at index %d: %v", index, err)
 		}
 	}
 	return conf, nil
 }
 
-func (s *SSEServerWrapper) load(entry map[string]any, suffix string) error {
+func (s *SSEServerWrapper) load(entry map[string]any) error {
 	serverName, _ := entry["name"].(string)
 	serverType, _ := entry["type"].(string)
 	if serverName == "" || serverType == "" {
@@ -105,7 +105,7 @@ func (s *SSEServerWrapper) load(entry map[string]any, suffix string) error {
 		return fmt.Errorf("server %s returned no instance", serverName)
 	}
 	s.BaseServer = common.NewSSEServer(instance,
-		common.WithSSEEndpoint(s.Path+suffix), common.WithMessageEndpoint(s.Path))
+		common.WithSSEEndpoint(s.SSEEndpoint), common.WithMessageEndpoint(s.Path))
 	if auth, ok := server.(common.BasicAuthProvider); ok {
 		s.AuthUsername, s.AuthPassword = auth.GetBasicAuthCredentials()
 	}

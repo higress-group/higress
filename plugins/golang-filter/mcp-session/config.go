@@ -81,7 +81,7 @@ func (p *Parser) Parse(any *anypb.Any, callbacks api.ConfigCallbackHandler) (int
 	if routes, ok := v["builtin_routes"].([]interface{}); ok {
 		for _, raw := range routes {
 			entry, _ := raw.(map[string]interface{})
-			if route, ok := common.ParseServerRoute(entry); ok {
+			if route, ok := common.ParseServerRoute(entry, ssePathSuffix); ok {
 				conf.builtinRoutes = append(conf.builtinRoutes, route)
 			}
 		}

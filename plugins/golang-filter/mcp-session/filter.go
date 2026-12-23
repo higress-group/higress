@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -51,7 +50,7 @@ func (f *filter) DecodeHeaders(header api.RequestHeaderMap, endStream bool) api.
 	f.path = requestUrl.ParsedURL.Path
 
 	// Check if request matches any rule in match_list
-	matched, matchedRule := common.IsMatch(f.config.matchList, requestUrl.Host, f.path)
+	matched, matchedRule := common.MatchSessionRule(f.config.matchList, f.config.builtinRoutes, requestUrl.Host, f.path, f.config.ssePathSuffix)
 	if !matched {
 		api.LogDebugf("Request does not match any rule in match_list: %s", requestUrl.ParsedURL.String())
 		return api.Continue
@@ -130,9 +129,7 @@ func (f *filter) processMcpRequestHeadersForRestUpstream(header api.RequestHeade
 		f.serverName = f.sseServer.GetServerName()
 		// A database Ingress can outlive its server entry. Defer to mcp-server
 		// or the route's local 503 until the new configuration arrives.
-		f.builtinHandshake = f.matchedRule.Builtin || slices.ContainsFunc(f.config.builtinRoutes, func(route common.ServerRoute) bool {
-			return route.Matches(requestUrl.Host, requestUrl.Path)
-		})
+		f.builtinHandshake = f.matchedRule.Builtin
 		if f.builtinHandshake {
 			f.callbacks.StreamInfo().FilterState().SetString(common.BuiltinSSEState, requestUrl.Path,
 				api.StateTypeMutable, api.LifeSpanFilterChain, api.None)

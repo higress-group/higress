@@ -51,3 +51,32 @@ func TestSessionServerNameFallsBackToRuleKey(t *testing.T) {
 	ruleA.MatchRulePath = "/server-c"
 	require.NotEqual(t, nameA, ruleA.SessionServerName())
 }
+
+func TestBuiltinHandshakeAndMessagesHaveSameOwner(t *testing.T) {
+	routes := []ServerRoute{
+		{Path: "/root", SSEEndpoint: "/root-events", Hosts: []HostMatcher{ParseHostPattern("*")}},
+		{Path: "/root/db", SSEEndpoint: "/root/db-events", Hosts: []HostMatcher{ParseHostPattern("*.EXAMPLE.com")}},
+	}
+	rules := ParseMatchList([]any{
+		map[string]any{"server_name": "parent", "match_rule_type": "prefix", "match_rule_domain": "*", "match_rule_path": "/root"},
+		map[string]any{"server_name": "db", "match_rule_type": "prefix", "match_rule_domain": "*.example.com", "match_rule_path": "/root/db"},
+	})
+	for _, pair := range [][]MatchRule{rules, {rules[1], rules[0]}} {
+		for _, path := range []string{"/root/db-events", "/root/db"} {
+			ok, rule := MatchSessionRule(pair, routes, "DB.example.com:443", path, "-events")
+			require.True(t, ok)
+			require.True(t, rule.Builtin)
+			require.Equal(t, "db", rule.SessionServerName())
+		}
+	}
+	// A parent-only rule must not grant its sessions to a registered child.
+	_, handshake := MatchSessionRule(rules[:1], routes, "DB.example.com:443", "/root/db-events", "-events")
+	_, message := MatchSessionRule(rules[:1], routes, "db.example.com", "/root/db", "-events")
+	require.NotEqual(t, "parent", handshake.SessionServerName())
+	require.Equal(t, handshake.SessionServerName(), message.SessionServerName())
+
+	// Without built-ins, proxy rule order is still authoritative.
+	_, proxy := MatchSessionRule(rules, nil, "db.example.com", "/root/db", "-events")
+	require.Equal(t, "parent", proxy.SessionServerName())
+	require.False(t, proxy.Builtin)
+}

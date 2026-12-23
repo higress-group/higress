@@ -185,3 +185,43 @@ func TestDatabaseIngressWithoutServer(t *testing.T) {
 		})
 	}
 }
+
+func TestBuiltinSSECustomSuffixAndHost(t *testing.T) {
+	registerStubWriteServer(t, "custom-sse", "user", "password")
+	entry := map[string]any{"name": "db", "type": "custom-sse", "path": "/db", "domain_list": []any{"db.example.com"}}
+	for _, suffix := range []string{"/events", "-events"} {
+		parsed, err := (&Parser{}).Parse(typedStructAny(t, map[string]any{
+			"sse_path_suffix": suffix, "servers": []any{entry},
+		}), nil)
+		require.NoError(t, err)
+		servers := parsed.(*config)
+		defer servers.Destroy()
+		for _, builtin := range []bool{true, false} {
+			cfg, err := (&mcp_session.Parser{}).Parse(typedStructAny(t, map[string]any{
+				"sse_path_suffix": suffix, "builtin_routes": []any{entry},
+				"match_list": []any{map[string]any{"builtin": builtin, "match_rule_domain": "db.example.com",
+					"match_rule_path": "/db", "match_rule_type": "prefix"}},
+			}), nil)
+			require.NoError(t, err)
+			for _, host := range []string{"db.example.com", "DB.Example.COM:8443"} {
+				for _, tc := range []struct {
+					auth string
+					code int
+				}{
+					{"", 401}, {basicAuthHeader("user", "password"), 200},
+				} {
+					cb := &sseCallbacks{testCallbacks: &testCallbacks{decoder: &testDecoderCallbacks{}}, info: &sseStream{state: sseState{}}}
+					h := postMessageHeaders("/db"+suffix, tc.auth)
+					h.values[":method"] = []string{http.MethodGet}
+					h.values[":authority"] = []string{host}
+					session := mcp_session.FilterFactory(cfg, cb)
+					require.Equal(t, api.Continue, session.DecodeHeaders(h, true), "host=%s suffix=%s builtin=%t", host, suffix, builtin)
+					server := filter{config: servers, callbacks: cb}
+					require.Equal(t, api.LocalReply, server.DecodeHeaders(h, true))
+					require.Equal(t, tc.code, cb.decoder.statusCode, "host=%s suffix=%s builtin=%t", host, suffix, builtin)
+					require.Equal(t, tc.code == 200, cb.info.state[common.BuiltinSSEState] == common.BuiltinSSEAccepted)
+				}
+			}
+		}
+	}
+}

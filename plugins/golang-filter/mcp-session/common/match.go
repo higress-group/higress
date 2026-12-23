@@ -146,6 +146,7 @@ func stripPortFromHost(reqHost string) string {
 
 // ParseHostPattern parses a host pattern and returns a HostMatcher
 func ParseHostPattern(pattern string) HostMatcher {
+	pattern = strings.ToLower(pattern)
 	var hostMatcher HostMatcher
 	if strings.HasPrefix(pattern, "*") {
 		hostMatcher.matchType = HostSuffix
@@ -189,7 +190,7 @@ func matchPattern(pattern string, target string, ruleType RuleType) bool {
 // matchDomainWithMatcher checks if the domain matches using a pre-parsed HostMatcher
 func matchDomainWithMatcher(domain string, hostMatcher HostMatcher) bool {
 	// Strip port from domain
-	domain = stripPortFromHost(domain)
+	domain = strings.ToLower(stripPortFromHost(domain))
 
 	// Perform matching based on match type
 	switch hostMatcher.matchType {
