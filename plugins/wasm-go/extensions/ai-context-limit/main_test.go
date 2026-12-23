@@ -233,14 +233,16 @@ func TestAnthropicDetection(t *testing.T) {
 		"messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}]}],
 		"tools": [{"type": "function", "function": {"name": "foo", "parameters": {}}}]
 	}`)
-	assert.False(t, hasAnthropicSpecificFields(openaiBody), "OpenAI content array + type=text 不应误判为 Anthropic")
+	fields := readPromptFields(openaiBody)
+	assert.False(t, fields.hasAnthropicSpecificFields(), "OpenAI content array + type=text 不应误判为 Anthropic")
 
 	// Anthropic tools[].input_schema
 	anthropicTools := []byte(`{
 		"messages": [{"role": "user", "content": "hi"}],
 		"tools": [{"name": "get_weather", "input_schema": {"type": "object"}}]
 	}`)
-	assert.True(t, hasAnthropicSpecificFields(anthropicTools), "tools[].input_schema 必须识别为 Anthropic")
+	fields = readPromptFields(anthropicTools)
+	assert.True(t, fields.hasAnthropicSpecificFields(), "tools[].input_schema 必须识别为 Anthropic")
 
 	// Anthropic tool_use content block
 	toolUseBody := []byte(`{
@@ -248,7 +250,8 @@ func TestAnthropicDetection(t *testing.T) {
 			{"type": "tool_use", "id": "tu_1", "name": "calc", "input": {"expr": "1+1"}}
 		]}]
 	}`)
-	assert.True(t, hasAnthropicSpecificFields(toolUseBody), "content type=tool_use 必须识别为 Anthropic")
+	fields = readPromptFields(toolUseBody)
+	assert.True(t, fields.hasAnthropicSpecificFields(), "content type=tool_use 必须识别为 Anthropic")
 
 	// Anthropic tool_result content block
 	toolResultBody := []byte(`{
@@ -256,7 +259,8 @@ func TestAnthropicDetection(t *testing.T) {
 			{"type": "tool_result", "tool_use_id": "tu_1", "content": "2"}
 		]}]
 	}`)
-	assert.True(t, hasAnthropicSpecificFields(toolResultBody), "content type=tool_result 必须识别为 Anthropic")
+	fields = readPromptFields(toolResultBody)
+	assert.True(t, fields.hasAnthropicSpecificFields(), "content type=tool_result 必须识别为 Anthropic")
 
 	// 仅含 thinking block（无 tools）也应识别为 Anthropic
 	thinkingOnly := []byte(`{
@@ -264,7 +268,8 @@ func TestAnthropicDetection(t *testing.T) {
 			{"type": "thinking", "thinking": "reasoning..."}
 		]}]
 	}`)
-	assert.True(t, hasAnthropicSpecificFields(thinkingOnly), "thinking block 必须识别为 Anthropic")
+	fields = readPromptFields(thinkingOnly)
+	assert.True(t, fields.hasAnthropicSpecificFields(), "thinking block 必须识别为 Anthropic")
 
 	// 仅含 redacted_thinking block
 	redactedOnly := []byte(`{
@@ -272,7 +277,8 @@ func TestAnthropicDetection(t *testing.T) {
 			{"type": "redacted_thinking", "data": "xxx"}
 		]}]
 	}`)
-	assert.True(t, hasAnthropicSpecificFields(redactedOnly), "redacted_thinking block 必须识别为 Anthropic")
+	fields = readPromptFields(redactedOnly)
+	assert.True(t, fields.hasAnthropicSpecificFields(), "redacted_thinking block 必须识别为 Anthropic")
 
 	// 仅含 document block
 	docOnly := []byte(`{
@@ -280,7 +286,8 @@ func TestAnthropicDetection(t *testing.T) {
 			{"type": "document", "source": {"type": "text", "data": "..."}}
 		]}]
 	}`)
-	assert.True(t, hasAnthropicSpecificFields(docOnly), "document block 必须识别为 Anthropic")
+	fields = readPromptFields(docOnly)
+	assert.True(t, fields.hasAnthropicSpecificFields(), "document block 必须识别为 Anthropic")
 
 	// 仅含 search_result block
 	searchOnly := []byte(`{
@@ -288,7 +295,8 @@ func TestAnthropicDetection(t *testing.T) {
 			{"type": "search_result", "title": "t", "content": []}
 		]}]
 	}`)
-	assert.True(t, hasAnthropicSpecificFields(searchOnly), "search_result block 必须识别为 Anthropic")
+	fields = readPromptFields(searchOnly)
+	assert.True(t, fields.hasAnthropicSpecificFields(), "search_result block 必须识别为 Anthropic")
 }
 
 func TestExtractAnthropicText_ToolUseAndResult(t *testing.T) {
