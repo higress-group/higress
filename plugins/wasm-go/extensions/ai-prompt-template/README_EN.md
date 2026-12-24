@@ -51,3 +51,11 @@ Example request body using the above configuration:
   }
 }
 ```  
+
+## Template not found
+
+The gateway expands a template when the request contains both `template` and `properties`. If the template name is missing from the gateway configuration, the gateway returns HTTP 400 with the error code `unknown_template` and does not send the request upstream. Requests without `properties` still pass through unchanged. An explicit `properties: null` counts as present.
+
+Set the `template-enable` request header to exactly `false` to skip template processing. Processing is enabled by default when the header is absent. Configured template names continue to expand as before.
+
+The `ai_prompt_template_unknown_template_total` counter tracks these rejections. If you deploy `gw-error-format` with a matching rule, it may rewrite the response the client sees.
