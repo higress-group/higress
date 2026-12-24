@@ -66,3 +66,10 @@ error_status_code: 400
 - 当前版本会统计文本承载字段，包括 text、tool schema、tool arguments、thinking、text document、search_result 等；图片、音频、base64/url/file document 等非文本内容会跳过 token 统计，整个请求直接放行。
 - 非 JSON 请求或非兼容协议的请求不会触发上下文限制。
 - 插件最多读取 8MB 请求体用于文本估算，超出部分不会被处理。
+
+## 日志排障
+
+- 在 info 级别，普通文本请求有一条 `encode_done`，可查看估算 token 数、阈值和耗时。多模态请求直接放行，在 info 下没有阶段日志，要确认是否走了旁路请临时开启 debug。默认 warning 下不输出这些阶段日志，日志量的变化只适用于启用了 info 的部署，日志格式化仍会执行。
+- Envoy 可用 `--component-log-level wasm:debug`，Higress Helm 配置对应 `global.proxy.componentLogLevel="wasm:debug"`。这会开启所有 Wasm 插件的 debug，排查后请恢复原来的日志级别。
+- 用固定字符串 `[aicl]` 筛选阶段日志，例如 `grep -F '[aicl]'`。超限时仍有 `blocked:`，它没有该前缀，请单独筛选。
+- 编码器初始化失败时，插件会写 stdout，前缀是 `[ai-context-limit] init encoder failed:`，不带 `[aicl]`。Gateway v2.2.5 中这条会进入 Wasm 的 info 日志，查启动日志时可临时打开 info。默认 warning 下可在处理请求时查看 `[aicl] token encoder not initialized` 的 error 日志。
