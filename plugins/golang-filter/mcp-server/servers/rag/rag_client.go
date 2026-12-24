@@ -32,7 +32,6 @@ type RAGClient struct {
 
 // NewRAGClient creates a new RAG client instance
 func NewRAGClient(config *config.Config) (*RAGClient, error) {
-	api.LogDebugf("RAG NewRAGClient: %+v", config)
 	ragclient := &RAGClient{
 		config: config,
 	}
@@ -42,14 +41,14 @@ func NewRAGClient(config *config.Config) (*RAGClient, error) {
 	}
 	ragclient.textSplitter = textSplitter
 
-	api.LogDebugf("RAG New Embedding Provider: %+v", ragclient.config.Embedding)
+	api.LogDebug("RAG initializing Embedding provider")
 	embeddingProvider, err := embedding.NewEmbeddingProvider(ragclient.config.Embedding)
 	if err != nil {
 		return nil, fmt.Errorf("create embedding provider failed, err: %w", err)
 	}
 	ragclient.embeddingProvider = embeddingProvider
 
-	api.LogDebugf("RAG New LLM Provider: %+v", ragclient.config.LLM)
+	api.LogDebug("RAG initializing LLM provider")
 	if ragclient.config.LLM.Provider == "" {
 		ragclient.llmProvider = nil
 	} else {
@@ -60,7 +59,7 @@ func NewRAGClient(config *config.Config) (*RAGClient, error) {
 		ragclient.llmProvider = llmProvider
 	}
 
-	api.LogDebugf("RAG New VectorDB Provider: %+v", ragclient.config.VectorDB)
+	api.LogDebug("RAG initializing VectorDB provider")
 	dim := ragclient.config.Embedding.Dimensions
 	provider, err := vectordb.NewVectorDBProvider(&ragclient.config.VectorDB, dim)
 	if err != nil {
