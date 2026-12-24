@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/alibaba/higress/plugins/wasm-go/extensions/ai-proxy/util"
-	"github.com/higress-group/wasm-go/pkg/wrapper"
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
+	"github.com/higress-group/wasm-go/pkg/wrapper"
 )
 
 const (
@@ -47,7 +47,15 @@ type cohereProvider struct {
 	contextCache *contextCache
 }
 
+type cohereChatMessage struct {
+	Role    string `json:"role"`
+	Message string `json:"message"`
+}
+
 type cohereTextGenRequest struct {
+	Preamble    string              `json:"preamble,omitempty"`
+	ChatHistory []cohereChatMessage `json:"chat_history,omitempty"`
+
 	Message          string   `json:"message,omitempty"`
 	Model            string   `json:"model,omitempty"`
 	Stream           bool     `json:"stream,omitempty"`
@@ -81,8 +89,7 @@ func (m *cohereProvider) buildCohereRequest(origin *chatCompletionRequest) *cohe
 	if len(origin.Messages) == 0 {
 		return nil
 	}
-	return &cohereTextGenRequest{
-		Message:          origin.Messages[0].StringContent(),
+	request := &cohereTextGenRequest{
 		Model:            origin.Model,
 		MaxTokens:        origin.MaxTokens,
 		Stream:           origin.Stream,
@@ -94,6 +101,36 @@ func (m *cohereProvider) buildCohereRequest(origin *chatCompletionRequest) *cohe
 		FrequencyPenalty: origin.FrequencyPenalty,
 		PresencePenalty:  origin.PresencePenalty,
 	}
+	last := len(origin.Messages) - 1
+	if origin.Messages[last].Role != roleUser {
+		// Preserve the existing fallback for requests without a final user turn.
+		request.Message = origin.Messages[0].StringContent()
+		return request
+	}
+	request.Message = origin.Messages[last].StringContent()
+	var preamble []string
+	for _, msg := range origin.Messages[:last] {
+		var role string
+		switch msg.Role {
+		case roleSystem:
+			if len(request.ChatHistory) == 0 {
+				preamble = append(preamble, msg.StringContent())
+				continue
+			}
+			role = "SYSTEM"
+		case roleUser:
+			role = "USER"
+		case roleAssistant:
+			role = "CHATBOT"
+		default:
+			continue
+		}
+		if text := msg.StringContent(); text != "" {
+			request.ChatHistory = append(request.ChatHistory, cohereChatMessage{Role: role, Message: text})
+		}
+	}
+	request.Preamble = strings.Join(preamble, "\n\n")
+	return request
 }
 
 func (m *cohereProvider) TransformRequestHeaders(ctx wrapper.HttpContext, apiName ApiName, headers http.Header) {
