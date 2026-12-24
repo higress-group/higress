@@ -361,10 +361,13 @@ kube-load-gateway-api-images: $(tools/kind-gateway-api)
 	KIND=$(tools/kind-gateway-api) tools/hack/kind-load-image.sh higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/pilot $(TAG)
 	KIND=$(tools/kind-gateway-api) tools/hack/kind-load-image.sh higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/gateway $(ENVOY_LATEST_IMAGE_TAG)
 
-# build-test-pilot builds the Pilot image from the checked-out Istio submodule.
+# Build pilot-discovery before packaging so Istio's generic image builder
+# doesn't run init and download Envoy and ztunnel for a Pilot-only image.
 .PHONY: build-test-pilot
 build-test-pilot: prebuild
-	TARGET_ARCH=$(TARGET_ARCH) DOCKER_TARGETS="docker.pilot" IMG_URL="$(HUB)/pilot:$(TAG)" ./tools/hack/build-istio-image.sh docker
+	TARGET_ARCH=$(TARGET_ARCH) DOCKER_TARGETS="docker.pilot" IMG_URL="$(HUB)/pilot:$(TAG)" \
+		BUILD_ALL=false SKIP_MAKE=true ./tools/hack/build-istio-image.sh \
+		-j1 /work/out/linux_$(TARGET_ARCH)/pilot-discovery docker
 
 .PHONY: build-gateway-api-pilot
 build-gateway-api-pilot: build-test-pilot
@@ -451,11 +454,6 @@ delete-inference-extension-cluster: $(tools/kind-gateway-api)
 .PHONY: install-inference-extension-metallb
 install-inference-extension-metallb:
 	METALLB_VERSION='$(INFERENCE_EXTENSION_METALLB_VERSION)' tools/hack/install-kind-metallb.sh
-
-# build-test-pilot builds the Pilot image from the checked-out Istio submodule.
-.PHONY: build-test-pilot
-build-test-pilot: prebuild
-	TARGET_ARCH=$(TARGET_ARCH) DOCKER_TARGETS='docker.pilot' IMG_URL='$(HUB)/pilot:$(TAG)' ./tools/hack/build-istio-image.sh docker
 
 .PHONY: kube-load-inference-extension-images
 kube-load-inference-extension-images: $(tools/kind-gateway-api)
