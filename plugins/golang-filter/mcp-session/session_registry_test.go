@@ -210,3 +210,48 @@ func TestSSERequestUsesMatchedRuleServerName(t *testing.T) {
 		t.Fatalf("expected SSE server bound to %q", rule.SessionServerName())
 	}
 }
+
+func TestBuiltinSessionUsesOwningRoute(t *testing.T) {
+	api.SetCommonCAPI(&mockCommonCAPI{})
+	registry := &routeScopedSessionRegistry{}
+	for _, name := range []string{"parent", "child"} {
+		if err := registry.RegisterSession(name, name+"-session"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, domain := range []string{"example.com", "*.com"} {
+		parent := map[string]any{"builtin": true, "server_name": "parent", "match_rule_domain": domain,
+			"match_rule_type": "prefix", "match_rule_path": "/root"}
+		child := map[string]any{"builtin": true, "server_name": "child", "match_rule_domain": domain,
+			"match_rule_type": "prefix", "match_rule_path": "/root/db"}
+		for _, rules := range [][]any{{parent, child}, {child, parent}} {
+			cfg := &config{
+				matchList: common.ParseMatchList(rules), sessionRegistry: registry,
+				builtinRoutes: []common.ServerRoute{
+					{Path: "/root", Hosts: []common.HostMatcher{common.ParseHostPattern(domain)}},
+					{Path: "/root/db", Hosts: []common.HostMatcher{common.ParseHostPattern(domain)}},
+				},
+			}
+			for _, tc := range []struct {
+				host, path, session string
+				allowed             bool
+			}{
+				{"example.com", "/root/db", "parent-session", false},
+				{"example.com", "/root/db", "child-session", true},
+				{"EXAMPLE.COM:8443", "/root/db", "unknown", false},
+				{"EXAMPLE.COM:8443", "/root/db", "child-session", true},
+				{"example.com", "/root", "child-session", false},
+				{"example.com", "/root", "parent-session", true},
+			} {
+				decoder := &registryDecoderCallbacks{}
+				f := &filter{callbacks: &registryFilterCallbacks{decoder: decoder}, config: cfg}
+				headers := newTestRequestHeaders(tc.path + "?sessionId=" + tc.session)
+				headers.Set(":authority", tc.host)
+				status := f.DecodeHeaders(headers, false)
+				if (tc.allowed && status != api.Continue) || (!tc.allowed && (status != api.LocalReply || decoder.statusCode != http.StatusForbidden)) {
+					t.Errorf("domain=%s host=%s path=%s session=%s got %v HTTP %d, rule=%s", domain, tc.host, tc.path, tc.session, status, decoder.statusCode, f.matchedRule.ServerName)
+				}
+			}
+		}
+	}
+}

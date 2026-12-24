@@ -477,6 +477,7 @@ func (m *IngressConfig) createWrapperConfigs(configs []config.Config) []common.W
 				rawConfig.Namespace, rawConfig.Name, util.RefusedReferencePlaceholder, refused)
 		}
 		annotationsConfig := &annotations.Ingress{
+			DatabaseMcpServer: isDatabaseMcpServer(&rawConfig),
 			Meta: annotations.Meta{
 				Namespace:    rawConfig.Namespace,
 				Name:         rawConfig.Name,
@@ -556,6 +557,23 @@ func (m *IngressConfig) convertGateways(configs []common.WrapperConfig) []config
 }
 
 const mcpServerConfigHeader = "x-higress-mcpserver-config"
+
+func isDatabaseMcpServer(cfg *config.Config) bool {
+	return cfg != nil && cfg.Annotations["higress.io/mcp-server"] == "true" && cfg.Labels["higress.io/mcp-server-type"] == "DATABASE"
+}
+
+// Database tools connect through GORM. The service selected in Console must
+// never receive HTTP traffic, even while the filter is disabled or updating.
+func protectDatabaseMcpRoute(route *common.WrapperHTTPRoute) {
+	if route == nil || route.HTTPRoute == nil || route.WrapperConfig == nil || !isDatabaseMcpServer(route.WrapperConfig.Config) {
+		return
+	}
+	httpRoute := route.HTTPRoute
+	httpRoute.Route = nil
+	httpRoute.Redirect = nil
+	httpRoute.Rewrite = nil
+	httpRoute.DirectResponse = &networking.HTTPDirectResponse{Status: 503}
+}
 
 func stripMcpServerConfigHeader(route *networking.HTTPRoute) {
 	if route == nil {
@@ -711,6 +729,7 @@ func (m *IngressConfig) convertVirtualService(configs []common.WrapperConfig) []
 		common.SortHTTPRoutes(routes)
 
 		for _, route := range routes {
+			protectDatabaseMcpRoute(route)
 			stripMcpServerConfigHeader(route.HTTPRoute)
 			vs.Http = append(vs.Http, route.HTTPRoute)
 		}

@@ -73,6 +73,7 @@ func (a mcpServer) Parse(annotations Annotations, config *Ingress, globalContext
 	pathRewritePrefix, _ := annotations.ParseStringASAP(mcpServerPathRewritePrefix)
 
 	server := &mcpserver.McpServer{
+		Builtin:           config.DatabaseMcpServer,
 		Name:              ingressKey,
 		Domains:           matchRuleDomains,
 		PathMatchType:     matchRuleType,

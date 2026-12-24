@@ -47,6 +47,8 @@ type Meta struct {
 type Ingress struct {
 	Meta
 
+	DatabaseMcpServer bool
+
 	Cors *CorsConfig
 
 	Rewrite *RewriteConfig
