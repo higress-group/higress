@@ -66,3 +66,10 @@ When a request exceeds the configured limit, the plugin returns an error respons
 - The plugin counts text-bearing fields including text, tool schema, tool arguments, thinking, text document, and search_result. Non-text content such as images, audio, and base64/url/file documents will skip token counting and the entire request is passed through.
 - Non-JSON requests and requests that are not in a compatible protocol format will not trigger the context limit.
 - The plugin reads up to 8MB of the request body for text estimation; content beyond this limit will not be processed.
+
+## Troubleshooting logs
+
+- At info level, a text request emits one `encode_done` entry with the token estimate, limit, and timings. Multimodal requests pass through with no stage logs at info. Enable debug temporarily to confirm the bypass. The default warning level already suppresses these stage logs, so the change in log volume applies to deployments using info. The log messages are still formatted.
+- Use `--component-log-level wasm:debug` in Envoy or `global.proxy.componentLogLevel="wasm:debug"` in the Higress Helm configuration. This enables debug for all Wasm plugins. Restore the previous log level after troubleshooting.
+- Filter stage logs by the literal `[aicl]` prefix, for example with `grep -F '[aicl]'`. Filter `blocked:` separately because it has no such prefix.
+- If encoder initialization fails, look for `[ai-context-limit] init encoder failed:` in the container's startup stdout. This message bypasses Envoy log-level filtering and has no `[aicl]` prefix.
