@@ -2,6 +2,7 @@ package mcp_session
 
 import (
 	"fmt"
+	"slices"
 
 	_ "net/http/pprof"
 
@@ -79,6 +80,8 @@ func (p *Parser) Parse(any *anypb.Any, callbacks api.ConfigCallbackHandler) (int
 	}
 	conf.ssePathSuffix = ssePathSuffix
 	if routes, ok := v["builtin_routes"].([]interface{}); ok {
+		// An explicit empty list clears inherited routes.
+		conf.builtinRoutes = make([]common.ServerRoute, 0, len(routes))
 		for _, raw := range routes {
 			entry, _ := raw.(map[string]interface{})
 			if route, ok := common.ParseServerRoute(entry, ssePathSuffix); ok {
@@ -111,8 +114,19 @@ func (p *Parser) Merge(parent interface{}, child interface{}) interface{} {
 	newConfig := *parentConfig
 	if childConfig.matchList != nil {
 		newConfig.matchList = childConfig.matchList
+	}
+	if childConfig.builtinRoutes != nil {
 		newConfig.builtinRoutes = childConfig.builtinRoutes
+	}
+	if childConfig.ssePathSuffix != "" {
 		newConfig.ssePathSuffix = childConfig.ssePathSuffix
+		if childConfig.builtinRoutes == nil && newConfig.ssePathSuffix != parentConfig.ssePathSuffix {
+			// Update inherited endpoints without mutating the parent.
+			newConfig.builtinRoutes = slices.Clone(parentConfig.builtinRoutes)
+			for i, route := range newConfig.builtinRoutes {
+				newConfig.builtinRoutes[i].SSEEndpoint = common.BuiltinSSEEndpoint(route.Path, newConfig.ssePathSuffix)
+			}
+		}
 	}
 	return &newConfig
 }

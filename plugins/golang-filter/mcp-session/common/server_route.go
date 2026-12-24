@@ -23,7 +23,7 @@ func ParseServerRoute(entry map[string]any, suffix string) (ServerRoute, bool) {
 	if !strings.HasPrefix(path, "/") {
 		return ServerRoute{}, false
 	}
-	route := ServerRoute{Path: path, SSEEndpoint: path + suffix}
+	route := ServerRoute{Path: path, SSEEndpoint: BuiltinSSEEndpoint(path, suffix)}
 	domains, ok := entry["domain_list"].([]any)
 	if !ok && entry["domain_list"] != nil {
 		return ServerRoute{}, false
@@ -40,6 +40,15 @@ func ParseServerRoute(entry map[string]any, suffix string) (ServerRoute, bool) {
 	return route, len(route.Hosts) != 0
 }
 
+// BuiltinSSEEndpoint joins a root mount and a slash-prefixed suffix without
+// introducing a second slash. Other suffixes may be literal (e.g. "-events").
+func BuiltinSSEEndpoint(path, suffix string) string {
+	if path == "/" && strings.HasPrefix(suffix, "/") {
+		return suffix
+	}
+	return path + suffix
+}
+
 // Match a full path segment, so /db owns /db/sse but not /db2.
 func (r ServerRoute) Matches(host, path string) bool {
 	// A configured suffix such as "-events" need not start a new segment.
@@ -47,6 +56,11 @@ func (r ServerRoute) Matches(host, path string) bool {
 }
 
 func pathSegmentPrefix(path, prefix string) bool {
+	// A root reservation owns only its two endpoints. In particular, a
+	// failed root server must not take over unrelated HTTP paths.
+	if prefix == "/" {
+		return path == "/"
+	}
 	return strings.HasPrefix(path, prefix) && (len(path) == len(prefix) || strings.HasSuffix(prefix, "/") || path[len(prefix)] == '/')
 }
 
@@ -63,7 +77,7 @@ func MatchSessionRule(rules []MatchRule, routes []ServerRoute, host, path, suffi
 	if owner == "" {
 		for _, rule := range rules {
 			if rule.Builtin && rule.MatchRuleType == PrefixMatch && len(rule.MatchRulePath) > len(owner) &&
-				(pathSegmentPrefix(path, rule.MatchRulePath) || path == rule.MatchRulePath+suffix) &&
+				(pathSegmentPrefix(path, rule.MatchRulePath) || path == BuiltinSSEEndpoint(rule.MatchRulePath, suffix)) &&
 				matchDomainWithMatcher(host, rule.HostMatcher) {
 				owner = rule.MatchRulePath
 			}

@@ -23,6 +23,10 @@ import (
 	"github.com/alibaba/higress/v2/pkg/ingress/kube/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	listersv1 "k8s.io/client-go/listers/core/v1"
+	"k8s.io/client-go/tools/cache"
 )
 
 func Test_validMcpServer(t *testing.T) {
@@ -984,4 +988,54 @@ func TestBuiltinMcpSessionRoutesExcludeCredentials(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, server, `"sse_path_suffix":"/events"`)
 	assert.Contains(t, server, `"password":"private"`)
+
+	// Keep the Ingress reservation when the ConfigMap entry disappears.
+	cfg.Servers = nil
+	session, err = controller.constructMcpSessionStruct(cfg)
+	require.NoError(t, err)
+	filter.PluginConfig.Value = mcpSessionPluginValue{}
+	require.NoError(t, json.Unmarshal([]byte(session), &filter))
+	assert.Equal(t, []string{"/db"}, filter.PluginConfig.Value.missingBuiltinPaths())
+}
+
+func TestInvalidUpdatesKeepLastMcpConfig(t *testing.T) {
+	const namespace = "higress-system"
+	name := util.ClusterNamespacedName{}
+	name.Namespace, name.Name = namespace, HigressConfigMapName
+	current := NewDefaultHigressConfig()
+	current.McpServer.Enable = true
+	current.McpServer.Servers = []*SSEServer{{Name: "database", Path: "/db"}}
+
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, nil)
+	require.NoError(t, indexer.Add(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: HigressConfigMapName},
+		Data:       map[string]string{HigressConfigMapKey: "mcpServer: [invalid"},
+	}))
+	manager := &ConfigmapMgr{Namespace: namespace, HigressConfigLister: listersv1.NewConfigMapLister(indexer).ConfigMaps(namespace)}
+	manager.SetHigressConfig(current)
+	manager.AddOrUpdateHigressConfig(name)
+	assert.Same(t, current, manager.GetHigressConfig())
+
+	controller := NewMcpServerController(namespace)
+	controller.SetMcpServer(current.McpServer)
+	controller.RegisterItemEventHandler(func(string) { t.Error("invalid config triggered an update") })
+	invalid := NewDefaultHigressConfig()
+	invalid.McpServer.MatchList = []*MatchRule{{MatchRuleType: "invalid"}}
+	require.NoError(t, controller.AddOrUpdateHigressConfig(name, current, invalid))
+	assert.Same(t, current.McpServer, controller.GetMcpServer())
+}
+
+func TestMissingBuiltinRoutes(t *testing.T) {
+	cfg := mcpSessionPluginValue{
+		MatchList: []mcpSessionMatchRule{
+			{Builtin: true, MatchRulePath: "/db"},
+			{Builtin: true, MatchRulePath: "/db2", MatchRuleDomain: "a.example"},
+			{Builtin: true, MatchRulePath: "/db2", MatchRuleDomain: "b.example"},
+			{MatchRulePath: "/proxy"},
+		},
+		BuiltinRoutes: []mcpBuiltinRoute{{Path: "/db"}},
+	}
+	assert.Equal(t, []string{"/db2"}, cfg.missingBuiltinPaths())
+	cfg.BuiltinRoutes = append(cfg.BuiltinRoutes, mcpBuiltinRoute{Path: "/db2"})
+	assert.Empty(t, cfg.missingBuiltinPaths())
 }

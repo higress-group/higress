@@ -1451,3 +1451,35 @@ func TestProtectDatabaseMcpRoute(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertDatabaseMcpVirtualService(t *testing.T) {
+	fake := kube.NewFakeClient()
+	options := common.Options{Enable: true, ClusterId: "ingress-v1", RawClusterId: "ingress-v1__", GatewayHttpPort: 80, GatewayHttpsPort: 443}
+	m := NewIngressConfig(fake, nil, "wakanda", options)
+	m.remoteIngressControllers = map[cluster.ID]common.IngressController{
+		"ingress-v1": controllerv1.NewController(fake, fake, options, nil),
+	}
+	for _, serverType := range []string{"DATABASE", "REST"} {
+		t.Run(serverType, func(t *testing.T) {
+			cfg := ingressV1Wrapper("mysql", "mcp.example", "/mcp-servers/mysql", false)
+			cfg.Config.Annotations["higress.io/mcp-server"] = "true"
+			cfg.Config.Labels = map[string]string{"higress.io/mcp-server-type": serverType}
+			cfg.AnnotationsConfig.Rewrite = &annotations.RewriteConfig{RewriteTarget: "/new"}
+			cfg.AnnotationsConfig.Redirect = &annotations.RedirectConfig{URL: "https://other.example/path", Code: 302}
+			configs := m.convertVirtualService([]common.WrapperConfig{cfg})
+			require.Len(t, configs, 1)
+			vs := configs[0].Spec.(*networking.VirtualService)
+			require.Len(t, vs.Http, 1)
+			route := vs.Http[0]
+			if serverType == "REST" {
+				require.Nil(t, route.DirectResponse)
+				require.NotNil(t, route.Redirect)
+				return
+			}
+			require.EqualValues(t, 503, route.GetDirectResponse().GetStatus())
+			require.Empty(t, route.Route)
+			require.Nil(t, route.Redirect)
+			require.Nil(t, route.Rewrite)
+		})
+	}
+}

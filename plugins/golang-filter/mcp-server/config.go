@@ -62,6 +62,8 @@ func (p *Parser) Parse(any *anypb.Any, callbacks api.ConfigCallbackHandler) (int
 
 	suffix, _ := v["sse_path_suffix"].(string)
 	if suffix == "" {
+		// Older controllers did not send a suffix to this filter.
+		api.LogWarn("mcp-server: sse_path_suffix is missing or empty, defaulting to /sse. Check the controller version if mcp-session uses a custom suffix")
 		suffix = "/sse"
 	}
 	for index, raw := range serverConfigs {
@@ -77,7 +79,11 @@ func (p *Parser) Parse(any *anypb.Any, callbacks api.ConfigCallbackHandler) (int
 		wrapper := &SSEServerWrapper{ServerRoute: route}
 		conf.servers = append(conf.servers, wrapper)
 		if err := wrapper.load(entry); err != nil {
-			api.LogWarnf("mcp-server: unavailable server at index %d: %v", index, err)
+			if route.Path == "/" {
+				api.LogErrorf("mcp-server: unavailable root server at index %d, reserving only / and its SSE endpoint", index)
+			} else {
+				api.LogWarnf("mcp-server: unavailable server at index %d: %v", index, err)
+			}
 		}
 	}
 	return conf, nil

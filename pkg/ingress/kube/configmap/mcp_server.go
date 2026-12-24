@@ -613,6 +613,23 @@ func (m *McpServerController) ConstructEnvoyFilters() ([]*config.Config, error) 
 	return configs, nil
 }
 
+// missingBuiltinPaths compares Ingress declarations with the ConfigMap.
+// One Ingress can expand into many per-domain rules for the same path.
+func (v *mcpSessionPluginValue) missingBuiltinPaths() []string {
+	seen := make(map[string]bool, len(v.BuiltinRoutes))
+	for _, route := range v.BuiltinRoutes {
+		seen[route.Path] = true
+	}
+	var missing []string
+	for _, rule := range v.MatchList {
+		if rule.Builtin && !seen[rule.MatchRulePath] {
+			missing = append(missing, rule.MatchRulePath)
+			seen[rule.MatchRulePath] = true
+		}
+	}
+	return missing
+}
+
 func (m *McpServerController) constructMcpSessionStruct(mcp *McpServer) (string, error) {
 	// Build match_list configuration
 	matchList := make([]mcpSessionMatchRule, 0, len(mcp.MatchList))
@@ -660,6 +677,11 @@ func (m *McpServerController) constructMcpSessionStruct(mcp *McpServer) (string,
 
 	for _, server := range mcp.Servers {
 		value.BuiltinRoutes = append(value.BuiltinRoutes, mcpBuiltinRoute{Path: server.Path, DomainList: server.DomainList})
+	}
+	// The two resources can arrive separately. Keep the fail-closed rules
+	// active while reporting the mismatch, without logging server config.
+	for _, path := range value.missingBuiltinPaths() {
+		IngressLog.Errorf("MCP database Ingress path %q has no matching mcpServer.servers[].path in higress-config; check that both resources have been updated", path)
 	}
 
 	// Build redis configuration

@@ -225,3 +225,28 @@ func TestBuiltinSSECustomSuffixAndHost(t *testing.T) {
 		}
 	}
 }
+
+func TestUnavailableRootDoesNotReserveUnrelatedPaths(t *testing.T) {
+	parsed, err := (&Parser{}).Parse(typedStructAny(t, map[string]any{
+		"servers": []any{
+			map[string]any{"path": "/", "type": "unknown", "name": "broken"},
+			map[string]any{"path": "/db", "type": "unknown", "name": "db"},
+		},
+	}), nil)
+	require.NoError(t, err)
+	cfg := parsed.(*config)
+	defer cfg.Destroy()
+	for _, host := range []string{"one.example", "two.example"} {
+		for _, path := range []string{"/health", "/unrelated/sse", "/db2"} {
+			f, _ := newTestFilter(cfg)
+			h := postMessageHeaders(path, "")
+			h.values[":authority"] = []string{host}
+			require.Equal(t, api.Continue, f.DecodeHeaders(h, false), path)
+		}
+		for _, path := range []string{"/", "/sse", "/db", "/db/sse"} {
+			require.NotNil(t, cfg.match(host, path), path)
+		}
+	}
+	// Older controllers omit this field. Keep their default endpoint.
+	require.Equal(t, "/db/sse", cfg.match("one.example", "/db").SSEEndpoint)
+}

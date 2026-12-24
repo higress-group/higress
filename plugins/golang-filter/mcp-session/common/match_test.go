@@ -80,3 +80,23 @@ func TestBuiltinHandshakeAndMessagesHaveSameOwner(t *testing.T) {
 	require.Equal(t, "parent", proxy.SessionServerName())
 	require.False(t, proxy.Builtin)
 }
+
+func TestRootBuiltinIsNotACatchAll(t *testing.T) {
+	r, ok := ParseServerRoute(map[string]any{"path": "/"}, "/events")
+	require.True(t, ok)
+	require.True(t, r.Matches("example.com", "/"))
+	require.True(t, r.Matches("example.com", "/events"))
+	require.False(t, r.Matches("example.com", "/other/events"))
+	rules := ParseMatchList([]any{map[string]any{
+		"builtin": true, "match_rule_type": "prefix", "match_rule_path": "/", "match_rule_domain": "*",
+	}})
+	for _, routes := range [][]ServerRoute{nil, {r}} {
+		matched, _ := MatchSessionRule(rules, routes, "example.com", "/other", "/events")
+		require.False(t, matched)
+		matched, rule := MatchSessionRule(rules, routes, "example.com", "/events", "/events")
+		require.True(t, matched && rule.Builtin)
+	}
+	rules[0].Builtin = false
+	matched, _ := MatchSessionRule(rules, nil, "example.com", "/other", "/events")
+	require.True(t, matched, "proxy catch-all must still work")
+}

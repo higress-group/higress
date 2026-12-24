@@ -114,6 +114,9 @@ func (f *filter) processMcpRequestHeadersForRestUpstream(header api.RequestHeade
 	} else {
 		// to support the query param in Message Endpoint
 		trimmed := strings.TrimSuffix(requestUrl.Path, suffix)
+		if trimmed == "" && f.matchedRule.Builtin && f.matchedRule.MatchRulePath == "/" {
+			trimmed = "/"
+		}
 		if rq := requestUrl.RawQuery; rq != "" {
 			trimmed += "?" + rq
 		}
