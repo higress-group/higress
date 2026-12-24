@@ -58,3 +58,11 @@ templates:
   }
 }
 ```
+
+## 模板未找到
+
+请求同时包含 `template` 和 `properties` 时，网关才会尝试展开模板。查不到模板名时，网关直接返回 HTTP 400，错误码为 `unknown_template`，请求不会发到上游。缺少 `properties` 时继续原样转发。显式的 `properties: null` 算字段存在。
+
+`template-enable` 请求头的值恰好为 `false` 时跳过模板处理。缺少该头时默认启用。已配置的模板名仍按原规则展开。
+
+可用计数器 `ai_prompt_template_unknown_template_total` 查看网关拒绝了多少次未知模板请求。如果部署了 `gw-error-format` 并配置了匹配规则，客户端看到的响应可能被它改写。
