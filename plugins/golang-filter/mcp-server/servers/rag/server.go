@@ -15,10 +15,7 @@ const Version = "1.0.0"
 
 type RAGConfig struct {
 	config *config.Config
-	// username/password are the HTTP Basic credentials a caller must present to
-	// reach this server. They live here rather than in config.Config because
-	// that struct is dumped with %+v by several debug logs, which would write
-	// the credential to the gateway log.
+	// HTTP Basic credentials for the MCP endpoint are separate from provider credentials.
 	username string
 	password string
 }
@@ -130,7 +127,7 @@ func (c *RAGConfig) GetBasicAuthCredentials() (string, string) {
 }
 
 func (c *RAGConfig) ParseConfig(cfg map[string]any) error {
-	api.LogDebugf("RAG start to parse config: %+v", cfg)
+	api.LogDebug("RAG start to parse config")
 	// Basic auth credentials are mandatory and validated first: the RAG server
 	// writes to a shared vector store, so it must never load unauthenticated.
 	username, _ := cfg["username"].(string)
@@ -294,7 +291,7 @@ func (c *RAGConfig) ParseConfig(cfg map[string]any) error {
 		}
 	}
 
-	api.LogDebugf("RAG parse config successful with config:%+v", c.config)
+	api.LogDebug("RAG config parsed")
 	return nil
 }
 
@@ -307,7 +304,6 @@ func (c *RAGConfig) NewServer(serverName string) (*common.MCPServer, error) {
 	)
 
 	// Initialize RAG client with configuration
-	api.LogDebugf("RAG NewRAGClient: %+v", c.config)
 	ragClient, err := NewRAGClient(c.config)
 	if err != nil {
 		return nil, fmt.Errorf("create rag client failed, err: %w", err)
