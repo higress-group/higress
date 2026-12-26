@@ -46,7 +46,7 @@ tools:
         default: 0
         position: query
     requestTemplate:
-      url: https://www.ruyuejian.com/api/jobs/list?sort=latest
+      url: https://www.ruyuejian.com/api/jobs/list
       method: GET
       headers:
         - key: X-Ruyuejian-Channel
@@ -270,4 +270,389 @@ tools:
 
         转述批次时间时请带上置信度与来源链接，并提醒以企业官方公告为准；未收录的企业请说明暂未收录，不要编造日期。
         {{- end }}
+        {{- end }}
+
+  - name: search_exam_notices
+    description: >-
+      搜索如约见（Ruyuejian）公务员 / 事业单位招考公告库：按考试类型、省份、阶段与关键词检索，返回公告摘要、报名起止、笔试时间、招录人数与官方公告链接。
+      公告来自各级公务员主管部门、人社部门与用人单位官网，非第三方聚合；按日刷新，不是实时数据；同一公告被多个官方站点转载时折叠为一条（sourceCount 为官方来源数）。
+      stage 是本站按报名截止日推算的辅助字段（默认 apply_open=正在报名，避免误返回已截止公告），不是官方字段；查询 stage=apply_closed 或 exam_done 时必须同时传 sort=latest，否则已截止公告会被截止日窗口过滤掉。
+      日期必须原样引用，禁止换算、取整或推断；timePrecision 标记为 date 的字段只有日期有效，不要补具体时刻。
+      带 q 且未显式指定 sort 时按相关度排序（标题字面 + trigram + 语义召回）；apply_closed / exam_done 强制 latest（带 q 可选 relevance）。
+      报名人数 / 竞争比只有在公告原文公布时才返回，不得估算。招录人数带来源标注：标「官方职位表人数汇总」或「模型抽取」的数字不是公告原文写的总数，转述时必须带上该说明，不得表述为公告引用。
+      返回空结果表示该条件下确实没有公告（不是接口故障），请如实说明，禁止编造公告、日期、人数或链接。
+    args:
+      - name: exam_type
+        description: 考试类型，不传则不限。civil_national=国考，civil_provincial=省考，public_institution=事业单位，teacher=教师，medical=医疗卫生，sanzhi=三支一扶，xuandiao=选调，linxuan=遴选（在职公务员公开遴选，非国考/省考招录），military_civilian=军队文职，other=其他。
+        type: string
+        enum:
+          - civil_national
+          - civil_provincial
+          - public_institution
+          - teacher
+          - medical
+          - sanzhi
+          - xuandiao
+          - linxuan
+          - military_civilian
+          - other
+        position: query
+      - name: province
+        description: 省级地区名，按用户书写方式传入（如「广东」「北京」）；「全国」匹配国考等全国性公告。不要转成拼音。
+        type: string
+        position: query
+      - name: city
+        description: 城市名，按用户书写方式传入（如「广州」）。匹配公告的城市字段，不要转成拼音。
+        type: string
+        position: query
+      - name: stage
+        description: 生命周期阶段：apply_open=正在报名（默认）、upcoming=报名未开始、apply_closed=报名已截止、exam_done=笔试已结束、published=公告未给出截止时间。本站推算，非官方字段。
+        type: string
+        enum:
+          - apply_open
+          - upcoming
+          - apply_closed
+          - exam_done
+          - published
+        default: apply_open
+        position: query
+      - name: q
+        description: 自由关键词，匹配公告标题与主办单位（如「计算机」「教育局」）。
+        type: string
+        position: query
+      - name: sort
+        description: 排序。deadline=报名截止由近到远（只覆盖未来 30 天内截止的公告）；latest=官方发布日期倒序；relevance=本站相关度（字面标题 + trigram + 语义召回）。不传时：带 q 按相关度，否则 deadline；apply_closed / exam_done 不传或传 deadline 时按 latest。
+        type: string
+        enum:
+          - deadline
+          - latest
+          - relevance
+        position: query
+      - name: limit
+        description: 返回条数上限，默认 20，最大 50。
+        type: integer
+        default: 20
+        position: query
+      - name: offset
+        description: 偏移量，从 0 开始，最大 500。
+        type: integer
+        default: 0
+        position: query
+    requestTemplate:
+      url: https://www.ruyuejian.com/api/exams/notices
+      method: GET
+      headers:
+        - key: X-Ruyuejian-Channel
+          value: '{{.config.channel}}'
+        - key: X-Ruyuejian-Channel-Key
+          value: '{{.config.channelKey}}'
+    errorResponseTemplate: |-
+      如约见招考公告检索本次调用未成功（接口返回非 2xx）。
+      错误说明：{{ .error | default "接口未返回错误说明" }}{{ if .code }}（code={{ .code }}）{{ end }}
+      {{- if eq .code "JOBS_QUOTA_EXCEEDED" }} 这是当日招考接口额度用尽：请提示用户到 https://www.ruyuejian.com/mcp 注册后继续，或改用官方 npm / 远程 MCP 服务。
+      {{- end }}
+      {{- if eq .code "JOBS_CHANNEL_QUOTA_EXCEEDED" }} 这是本渠道当日额度用尽，暂不可重试；请如实告知用户稍后再试。
+      {{- end }}
+      {{- if eq .code "JOBS_ACCESS_DENIED" }} 这是平台策略拦截，请勿重试。
+      {{- end }}
+      请如实把失败原因告知用户，禁止改用其他来源或编造公告、日期与链接。
+    responseTemplate:
+      body: |
+        {{- if not .success }}
+        调用未成功：{{ .error }}{{ if .code }}（code={{ .code }}）{{ end }}
+        请把该错误如实告知用户（code=JOBS_QUOTA_EXCEEDED 表示当日额度用尽，可在 https://www.ruyuejian.com/mcp 注册后获得更高额度），不要改用其他来源作答。
+        {{- else if not .data.items }}
+        本次筛选没有匹配的招考公告。这是「该条件下确实没有公告」，不是接口故障：请如实说明，并建议放宽省份、考试类型或阶段（正在报名的公告可用 stage=apply_open 查看）。禁止编造公告、日期、人数或链接。
+        {{- else }}
+        数据来源：如约见 Ruyuejian（https://www.ruyuejian.com）· 公告来自各级公务员主管部门、人社部门与用人单位官网，非第三方聚合；按日刷新，非实时。
+        {{- if .meta.stale }}
+        ⚠️ 部分官方来源未按期刷新，时间可能滞后于官方页面，请提示用户以官方公告为准。
+        {{- end }}
+        符合条件的公告共 {{ .data.total }} 条，以下为本次返回的 {{ len .data.items }} 条{{ if .data.hasMore }}（还有更多，可增大 offset 翻页）{{ end }}。
+        {{- range $i, $j := .data.items }}
+
+        ## {{ add $i 1 }}. {{ $j.title }}
+        - 类型：{{ $j.examTypeLabel }}{{ if $j.province }} ｜ 地区：{{ $j.province }}{{ if $j.city }}·{{ $j.city }}{{ end }}{{ end }}{{ if $j.organizer }} ｜ 主办：{{ $j.organizer }}{{ end }}
+        - 招录人数：{{ $j.recruitCount | default "未公布" }}{{ if $j.recruitCount }} 人{{ if eq $j.recruitCountSource "positions_sum" }}（公告未写总数，为官方职位表人数汇总）{{ else if eq $j.recruitCountSource "llm" }}（模型抽取，非公告原文引用）{{ else if eq $j.recruitCountSource "manual" }}（人工校正）{{ end }}{{ end }}{{ if $j.positionsCount }} ｜ 已解析职位 {{ $j.positionsCount }} 个{{ end }}{{ if $j.sourceCount }} ｜ 同公告官方来源 {{ $j.sourceCount }} 处{{ end }}
+        - 报名：{{ $j.applyStartAt | default "开始时间未公布" }} → {{ $j.applyEndAt | default "截止时间未公布" }}{{ if $j.admitCardAt }} ｜ 准考证打印：{{ $j.admitCardAt }}{{ end }} ｜ 笔试：{{ $j.writtenExamAt | default "未公布" }}{{ if $j.interviewAt }} ｜ 面试：{{ $j.interviewAt }}{{ end }}
+        {{- if $j.applicantCount }}
+        - 官方公布报名人数：{{ $j.applicantCount }}{{ if $j.applicantCountLabel }}（{{ $j.applicantCountLabel }}）{{ end }}{{ if $j.competitionRatio }} ｜ 竞争比约 {{ $j.competitionRatio }}:1{{ end }}（仅公告原文公布时才返回，非估算）
+        {{- end }}
+        - 阶段：{{ if eq $j.stage "apply_open" }}正在报名{{ else if eq $j.stage "upcoming" }}报名未开始{{ else if eq $j.stage "apply_closed" }}报名已截止{{ else if eq $j.stage "exam_done" }}笔试已结束{{ else if eq $j.stage "published" }}报名时间见原文{{ else }}{{ $j.stage }}{{ end }}{{ if $j.daysLeft }}（距报名截止约 {{ $j.daysLeft }} 天）{{ end }} —— 本站推算，非官方字段
+        - 官方公告：{{ $j.sourceUrl }}{{ if $j.applyUrl }} ｜ 官方报名入口：{{ $j.applyUrl }}{{ end }}
+        - 如约见公告页：https://www.ruyuejian.com/exams/{{ $j.id }}?utm_source=mcp_higress （id: {{ $j.id }}，可调用 get_exam_notice 获取正文、附件与咨询电话）
+        {{- end }}
+
+        回答时每条公告都要带上「官方公告」链接并原样引用日期；timePrecision 标记为 date 的字段只说到日，不要补具体时刻；stage / daysLeft 为本站推算，需提示用户以官方公告为准；招录人数后的括号来源说明须一并转述。只使用以上记录，不要补充未出现的公告、日期、人数或链接。
+        {{- end }}
+
+  - name: get_exam_notice
+    description: >-
+      按 search_exam_notices 返回的公告 id 获取单条招考公告详情：官方公告正文（受来源转载策略限制）、时间线、官方附件、同一公告的其他官方来源与咨询电话。
+      id 必须是上一步返回的原始 UUID，禁止推测、改写或拼接。
+      返回 404 表示公告不存在或已下架，请如实告知，不要凭记忆补写公告内容；下架公告只保留标题与来源，不要描述其原有内容。
+      日期必须原样引用；timePrecision 标记为 date 的字段只有日期有效。报考条件以公告原文与官方咨询电话为准，不要自行推断资格。招录人数若标「官方职位表人数汇总」或「模型抽取」，转述时必须带上该说明，不得表述为公告原文引用。
+    args:
+      - name: id
+        description: 公告 UUID，取自 search_exam_notices 结果中的 id。
+        type: string
+        required: true
+        position: path
+    requestTemplate:
+      url: https://www.ruyuejian.com/api/exams/notices/{id}
+      method: GET
+      headers:
+        - key: X-Ruyuejian-Channel
+          value: '{{.config.channel}}'
+        - key: X-Ruyuejian-Channel-Key
+          value: '{{.config.channelKey}}'
+    errorResponseTemplate: |-
+      如约见招考公告详情本次调用未成功（接口返回非 2xx）。
+      错误说明：{{ .error | default "接口未返回错误说明（公告可能已下架）" }}{{ if .code }}（code={{ .code }}）{{ end }}
+      {{- if eq .code "NOT_FOUND" }} 该公告不存在或已下架：请如实告知用户，禁止凭记忆补写公告内容。
+      {{- end }}
+      {{- if eq .code "JOBS_QUOTA_EXCEEDED" }} 这是当日招考接口额度用尽：请提示用户到 https://www.ruyuejian.com/mcp 注册后继续。
+      {{- end }}
+      {{- if eq .code "JOBS_CHANNEL_QUOTA_EXCEEDED" }} 这是本渠道当日额度用尽，暂不可重试；请如实告知用户稍后再试。
+      {{- end }}
+      请如实告知用户未取到详情，禁止改用其他来源或编造正文、日期与链接。
+    responseTemplate:
+      body: |
+        {{- if not .success }}
+        未取到该公告：{{ .error }}{{ if .code }}（code={{ .code }}）{{ end }}
+        {{- if eq .code "NOT_FOUND" }}
+        该公告不存在或已下架，请如实告知用户，禁止凭记忆补写公告内容。
+        {{- else }}
+        请如实告知用户本次未取到公告详情，不要编造正文、日期或链接。
+        {{- end }}
+        {{- else if eq .data.status "delisted" }}
+        该公告已下架或过期：如约见只保留标题与来源壳页，不展示正文、时间、职位与报名入口。
+        请如实告知用户，并引导其打开官方来源核实；禁止描述该公告原有内容。
+
+        # {{ .data.title }}
+        - 官方来源：{{ .data.sourceUrl }}
+        {{- else }}
+        数据来源：如约见 Ruyuejian（https://www.ruyuejian.com）· 公告来自各级公务员主管部门、人社部门与用人单位官网，非第三方聚合；按日刷新，非实时。
+
+        # {{ .data.title }}
+        {{- if .data.summaryShort }}
+        > {{ .data.summaryShort }}
+        {{- end }}
+        - 类型：{{ .data.examTypeLabel }}{{ if .data.province }} ｜ 地区：{{ .data.province }}{{ if .data.city }}·{{ .data.city }}{{ end }}{{ end }}{{ if .data.organizer }} ｜ 主办：{{ .data.organizer }}{{ end }}
+        - 招录人数：{{ .data.recruitCount | default "未公布" }}{{ if .data.recruitCount }} 人{{ if eq .data.recruitCountSource "positions_sum" }}（公告未写总数，为官方职位表人数汇总）{{ else if eq .data.recruitCountSource "llm" }}（模型抽取，非公告原文引用）{{ else if eq .data.recruitCountSource "manual" }}（人工校正）{{ end }}{{ end }}{{ if .data.applicantCount }} ｜ 官方公布报名/过审人数：{{ .data.applicantCount }}{{ if .data.applicantCountLabel }}（{{ .data.applicantCountLabel }}）{{ end }}{{ end }}{{ if .data.competitionRatio }} ｜ 竞争比约 {{ .data.competitionRatio }}:1{{ end }}{{ if .data.positionsCount }} ｜ 已解析职位 {{ .data.positionsCount }} 个{{ end }}{{ if .data.sourceCount }} ｜ 同公告官方来源 {{ .data.sourceCount }} 处{{ end }}
+        - 状态：{{ if eq .data.status "published" }}已发布{{ else if eq .data.status "archived" }}已归档{{ else if eq .data.status "delisted" }}已下架{{ else }}{{ .data.status }}{{ end }} ｜ 阶段：{{ if eq .data.stage "apply_open" }}正在报名{{ else if eq .data.stage "upcoming" }}报名未开始{{ else if eq .data.stage "apply_closed" }}报名已截止{{ else if eq .data.stage "exam_done" }}笔试已结束{{ else if eq .data.stage "archived" }}已归档{{ else if eq .data.stage "delisted" }}已下架{{ else if eq .data.stage "published" }}报名时间见原文{{ else }}{{ .data.stage }}{{ end }}（本站推算，非官方字段）{{ if .data.daysLeft }} ｜ 距报名截止约 {{ .data.daysLeft }} 天{{ end }}
+        - 官方公告：{{ .data.sourceUrl }}{{ if .data.applyUrl }} ｜ 官方报名入口：{{ .data.applyUrl }}{{ end }}
+        - 如约见公告页：https://www.ruyuejian.com/exams/{{ .data.id }}?utm_source=mcp_higress
+        {{- if .data.timeline }}
+
+        ## 时间节点（原文写明才有）
+        {{- range $t := .data.timeline }}
+        - {{ $t.label }}：{{ $t.at }}{{ if eq $t.precision "date" }}（仅日期）{{ end }}
+        {{- end }}
+        {{- end }}
+        {{- if .data.bodyText }}
+
+        ## 公告正文（官方原文，已脱敏）
+        {{ trunc 4000 .data.bodyText }}
+        {{- if gt (len .data.bodyText) 4000 }}
+
+        （正文已截断，完整内容请以官方公告为准。）
+        {{- end }}
+        {{- else if .data.bodyExcerpt }}
+
+        ## 公告摘要（官方原文节选，来源限制转载，仅前 600 字）
+        {{ .data.bodyExcerpt }}
+        {{- else }}
+
+        来源限制转载（bodyPolicy=link_only）：请勿转述或引用公告正文，直接引导用户打开官方公告链接。
+        {{- end }}
+        {{- if .data.attachments }}
+
+        ## 官方附件（如约见不托管，须到官方站点下载）
+        {{- range $a := .data.attachments }}
+        - {{ $a.name | default "未命名附件" }}（{{ $a.kind }}）：{{ $a.url }}
+        {{- end }}
+        {{- end }}
+        {{- if .data.otherSources }}
+
+        ## 同一公告的其他官方来源
+        {{- range $o := .data.otherSources }}
+        - {{ $o.sourceName }}：{{ $o.sourceUrl }} ｜ 如约见公告页：https://www.ruyuejian.com/exams/{{ $o.id }}?utm_source=mcp_higress
+        {{- end }}
+        {{- end }}
+        {{- if .data.interviewList }}
+
+        ## 面试名单（公告原文公布）
+        {{- range $r := .data.interviewList }}
+        - {{ $r.department | default "未写单位" }} ｜ {{ $r.positionName | default "未写职位" }} ｜ 招录 {{ $r.headcount | default "未公布" }} ｜ 面试 {{ $r.interviewCount | default "未公布" }} 人{{ if $r.interviewTime }} ｜ 时间：{{ $r.interviewTime }}{{ end }}
+        {{- end }}
+        {{- end }}
+        {{- if .data.relatedNotice }}
+
+        ## 相关公告（本站保守匹配的同批次更早公告，非本条声明的官方关系）
+        - {{ .data.relatedNotice.title }}（{{ .data.relatedNotice.id }}）｜ 官方原文：{{ .data.relatedNotice.sourceUrl | default "未提供" }}
+        {{- end }}
+        {{- if .data.referencedNotices }}
+
+        ## 正文提及的相关公告
+        {{- range $n := .data.referencedNotices }}
+        - {{ $n.title }}：{{ $n.sourceUrl | default "未提供" }} ｜ 如约见：https://www.ruyuejian.com/exams/{{ $n.id }}?utm_source=mcp_higress
+        {{- end }}
+        {{- end }}
+        {{- if .data.campaign }}
+
+        ## 招考专题时间线：{{ .data.campaign.title }}
+        {{- range $e := .data.campaign.entries }}
+        - {{ $e.stageLabel }}｜{{ $e.title }}（{{ $e.postedAt | default "日期未公布" }}）
+        {{- end }}
+        {{- if .data.campaign.missingStages }}
+        尚未收录的阶段：{{ range $s := .data.campaign.missingStages }}{{ $s.stageLabel }} {{ end }}（仅表示本站未收录，不得补造）
+        {{- end }}
+        {{- end }}
+        {{- if .data.consultPhones }}
+
+        ## 官方咨询电话
+        {{- range $p := .data.consultPhones }}
+        - {{ $p }}
+        {{- end }}
+        {{- end }}
+        {{- if .data.qualityFlags }}
+
+        ⚠️ 质量标记：{{ range $f := .data.qualityFlags }}{{ $f }} {{ end }}——带标记的字段未经复核，须以官方公告为准。
+        {{- end }}
+
+        只依据以上内容作答；公告未写明的报考条件、流程等信息不要补充；报考资格问题请引导用户查阅官方公告并拨打公告公布的咨询电话。日期原样引用，timePrecision 为 date 的字段只说到日。
+        {{- end }}
+
+  - name: match_exam_positions
+    description: >-
+      按用户填写的字面条件初筛公务员 / 事业单位招考职位表（「测测你能报哪些岗位」）：按学历、专业、政治面貌、基层工作年限、户籍省评估当前招考公告的职位，按公告分组返回 可报(ok) / 不可报(no) / 需核对(review) 三态结论与各维度原因。
+      至少填写 education、major、politicalStatus、grassrootsYears、householdProvince 中的一项；条件只用于本次计算，如约见不保存所传条件，也不要声称已记住或保存它们（保存条件以便新公告提醒需登录后在 https://www.ruyuejian.com/exams/match 单独同意）。
+      这是按职位表字面条件的初筛，不构成报考建议或官方资格判定：必须展示 summary.disclaimer，「可报」与「需核对」均须提示用户以官方公告原文（sourceUrl）和招录机关咨询电话（consultPhones / consultPhone）为准。
+      专业名称未能解析到官方专业目录时 major 为 null，请把 majorSuggestions 作为候选向用户确认，不要自行挑选或编造判定。
+      truncated 为 true 表示扫描触及职位上限、计数只是部分下限；ocrLowConfidence 为 true 的职位须提示用户到官方公告核对。
+      空结果表示该条件下确实没有匹配职位，不是接口故障，请如实说明；禁止编造职位、人数、日期、电话或链接。
+      招考公告按日刷新，非实时数据。
+    args:
+      - name: education
+        description: 最高学历，按用户说法传入（如「本科」「硕士」「博士」「大专」）。
+        type: string
+        position: body
+      - name: major
+        description: 专业名称，按用户说法传入（如「计算机科学与技术」）。匹配官方专业目录，不要编造目录代码。
+        type: string
+        position: body
+      - name: politicalStatus
+        description: 政治面貌（如「中共党员」「共青团员」「群众」）。
+        type: string
+        position: body
+      - name: grassrootsYears
+        description: 基层工作年限（年）；0 表示无。
+        type: integer
+        position: body
+      - name: householdProvince
+        description: 户籍所在省级行政区名，按用户说法传入（如「广东」）。
+        type: string
+        position: body
+      - name: scope
+        description: 检查范围。open=正在报名 / 报名未开始的公告（默认）；all=全部已发布公告。
+        type: string
+        enum:
+          - open
+          - all
+        default: open
+        position: body
+      - name: limit
+        description: 返回的公告分组数上限，默认 5，最大 10。
+        type: integer
+        default: 5
+        position: body
+      - name: offset
+        description: 公告分组偏移量，从 0 开始，最大 100。
+        type: integer
+        default: 0
+        position: body
+      - name: positions_limit
+        description: 每个公告分组返回的职位条数上限，默认 20，最大 50。
+        type: integer
+        default: 20
+        position: body
+    requestTemplate:
+      url: https://www.ruyuejian.com/api/exams/match
+      method: POST
+      headers:
+        - key: Content-Type
+          value: application/json
+        - key: X-Ruyuejian-Channel
+          value: '{{.config.channel}}'
+        - key: X-Ruyuejian-Channel-Key
+          value: '{{.config.channelKey}}'
+    errorResponseTemplate: |-
+      如约见招考岗位匹配本次调用未成功（接口返回非 2xx）。
+      错误说明：{{ .error | default "接口未返回错误说明" }}{{ if .code }}（code={{ .code }}）{{ end }}
+      {{- if eq .code "EMPTY_CRITERIA" }} 本次请求没有填写任何匹配条件：请向用户询问学历、专业、政治面貌、基层工作年限或户籍省（至少一项）后重试；不要编造用户条件或给出判定。
+      {{- end }}
+      {{- if eq .code "JOBS_QUOTA_EXCEEDED" }} 这是当日招考接口额度用尽：请提示用户到 https://www.ruyuejian.com/mcp 注册后继续，或改用官方 npm / 远程 MCP 服务。
+      {{- end }}
+      {{- if eq .code "JOBS_CHANNEL_QUOTA_EXCEEDED" }} 这是本渠道当日额度用尽，暂不可重试；请如实告知用户稍后再试。
+      {{- end }}
+      {{- if eq .code "JOBS_ACCESS_DENIED" }} 这是平台策略拦截，请勿重试。
+      {{- end }}
+      请如实把失败原因告知用户，禁止改用其他来源或编造职位、人数、日期与链接。
+    responseTemplate:
+      body: |
+        {{- if not .success }}
+        本次招考岗位匹配未成功：{{ .error }}{{ if .code }}（code={{ .code }}）{{ end }}
+        请把该错误如实告知用户；不要改用其他来源或编造职位、人数、日期与链接。
+        {{- else if not .data.groups }}
+        本次按所填条件没有初筛出任何可展示的职位。这是「该条件下确实没有匹配职位」，不是接口故障：请如实说明；可建议放宽条件（例如 scope 传 all 查看全部已发布公告，或核对专业名称、补充其他条件）后重试。禁止编造职位、人数、日期、电话或链接。
+        {{- else }}
+        数据来源：如约见 Ruyuejian（https://www.ruyuejian.com）· 对招考公告职位表的按字面条件三态初筛；职位来自各级公务员主管部门、人社部门与用人单位官网的招考公告，非第三方聚合；按日刷新，非实时。
+        {{- if .data.summary.disclaimer }}
+        说明：{{ .data.summary.disclaimer }}
+        {{- end }}
+        本次检查范围：{{ if eq .data.summary.scope "all" }}全部已发布公告{{ else }}正在报名 / 报名未开始的公告{{ end }}；扫描公告 {{ .data.summary.noticesScanned }} 条、职位 {{ .data.summary.positionsScanned }} 个。
+        汇总：可报职位 {{ .data.summary.okPositions }} 个 ｜ 需核对职位 {{ .data.summary.reviewPositions }} 个 ｜ 含可报职位的公告 {{ .data.summary.noticesWithOk }} 条。
+        {{- if .data.summary.truncated }}
+        ⚠️ 本次扫描触及职位上限（truncated=true）：以上计数只是部分结果的下限，不代表全部。
+        {{- end }}
+        {{- if .data.summary.majorInput }}
+        {{- if .data.summary.major }}
+        已解析专业：{{ .data.summary.major.name }}（目录 {{ .data.summary.major.catalog }} · {{ .data.summary.major.year }} 版{{ if .data.summary.major.level }} · {{ .data.summary.major.level }}{{ end }}）。
+        {{- else }}
+        ⚠️ 专业「{{ .data.summary.majorInput }}」未能匹配到官方专业目录，专业维度只能按「需核对」处理；不要自行猜测专业类别或给定判定。{{ if .data.summary.majorSuggestions }}可把以下候选呈现给用户确认：{{ range $s := .data.summary.majorSuggestions }}{{ $s }}；{{ end }}{{ else }}没有相近候选专业，请让用户核对专业全称。{{ end }}
+        {{- end }}
+        {{- end }}
+        存在可判定职位的公告共 {{ .data.total }} 条，本次返回 {{ len .data.groups }} 条{{ if .data.hasMore }}（还有更多公告分组，可增大 offset 翻页）{{ end }}。
+        {{- range $i, $g := .data.groups }}
+
+        ## {{ add $i 1 }}. {{ $g.notice.title }}
+        - 类型：{{ $g.notice.examTypeLabel }}{{ if $g.notice.province }} ｜ 地区：{{ $g.notice.province }}{{ if $g.notice.city }}·{{ $g.notice.city }}{{ end }}{{ end }}{{ if $g.notice.organizer }} ｜ 主办：{{ $g.notice.organizer }}{{ end }}
+        - 报名：{{ $g.notice.applyStartAt | default "开始时间未公布" }} → {{ $g.notice.applyEndAt | default "截止时间未公布" }}{{ if $g.notice.writtenExamAt }} ｜ 笔试：{{ $g.notice.writtenExamAt }}{{ end }}{{ if $g.notice.daysLeft }} ｜ 距报名截止约 {{ $g.notice.daysLeft }} 天{{ end }}
+        - 阶段：{{ if eq $g.notice.stage "apply_open" }}正在报名{{ else if eq $g.notice.stage "upcoming" }}报名未开始{{ else if eq $g.notice.stage "apply_closed" }}报名已截止{{ else if eq $g.notice.stage "exam_done" }}笔试已结束{{ else if eq $g.notice.stage "published" }}报名时间见原文{{ else }}{{ $g.notice.stage }}{{ end }}（本站按报名截止日推算，非官方字段）
+        - 该公告判定：覆盖职位 {{ $g.counts.total }} 个 ｜ 可报 {{ $g.counts.ok }} ｜ 需核对 {{ $g.counts.review }} ｜ 不可报 {{ $g.counts.no }}{{ if $g.positionsHasMore }}（以下仅列出前 {{ len $g.positions }} 个，共 {{ $g.positionsTotal }} 个）{{ end }}
+        - 官方公告：{{ $g.notice.sourceUrl }} ｜ 来源：{{ $g.notice.sourceName }}
+        - 如约见公告页：https://www.ruyuejian.com{{ $g.notice.sitePath }}?utm_source=mcp_higress （id: {{ $g.notice.id }}）
+        {{- if $g.notice.consultPhones }}
+        - 官方咨询电话：{{ range $k, $ph := $g.notice.consultPhones }}{{ if gt $k 0 }}、{{ end }}{{ $ph }}{{ end }}
+        {{- end }}
+        {{- range $k, $p := $g.positions }}
+
+        ### {{ add $k 1 }}. [{{ $p.verdictLabel }}] {{ $p.department | default "未写单位" }} · {{ $p.positionName | default "未写职位" }}{{ if $p.positionCode }}（职位代码 {{ $p.positionCode }}）{{ end }}
+        - 招录人数：{{ $p.headcount | default "未公布" }}{{ if $p.region }} ｜ 地区：{{ $p.region }}{{ end }}
+        - 职位原文要求：学历：{{ $p.education | default "未写明" }} ｜ 专业：{{ $p.major | default "未写明" }} ｜ 政治面貌：{{ $p.politicalStatus | default "未写明" }} ｜ 基层经历：{{ $p.grassrootsYears | default "未写明" }}{{ if $p.otherRequirements }} ｜ 其他：{{ trunc 300 $p.otherRequirements }}{{ end }}
+        - 初筛判定：{{ $p.verdictLabel }}（本站按职位表字面条件推算，非官方资格判定）
+        {{- range $d := $p.dims }}
+          - {{ $d.label }}：{{ if eq $d.verdict "ok" }}符合{{ else if eq $d.verdict "no" }}不符合{{ else }}需核对{{ end }} —— {{ $d.note }}{{ if $d.requirement }}（原文要求：{{ $d.requirement }}）{{ end }}
+        {{- end }}
+        {{- if $p.ocrLowConfidence }}
+        - ⚠️ 该职位信息来自低置信度 OCR，须提示用户到官方公告原文核对。
+        {{- end }}
+        {{- if $p.consultPhone }}
+        - 职位咨询电话：{{ $p.consultPhone }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
+
+        请先展示说明（summary.disclaimer）；每条公告都要带上「官方公告」链接，每条列出的职位原样引用原文要求，不要改写或补造学历、专业、人数、日期或电话；「可报」与「需核对」均须提示用户以官方公告原文和招录机关咨询电话为准。日期与时间须原样引用，不要换算或补具体时刻。本次所填条件只用于本次计算，如约见未保存这些条件，不要声称已记住或已保存。只依据以上内容作答，不要补充未出现的职位、人数、日期、电话或链接。
         {{- end }}
