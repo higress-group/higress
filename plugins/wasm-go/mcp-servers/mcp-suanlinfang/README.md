@@ -12,7 +12,7 @@ SuanLinFang (算邻坊) is a GPU compute-sharing platform. This MCP server wraps
 | transcribe_audio | Speech-to-text for a short public audio URL (≤3 min, ≤20MB), with hot-word hints for proper nouns |
 | synthesize_speech | Text-to-speech (≤1000 Chinese chars), returns a signed download URL |
 | submit_speech_task / get_speech_task | Long-text TTS async task (≤200K chars) with polling |
-| list_tts_voices | List all available TTS voices (21 voices) |
+| list_tts_voices | List all available TTS voices (63 voices) |
 
 Website: [https://suanlinfang.cn](https://suanlinfang.cn)
 
@@ -20,7 +20,7 @@ Website: [https://suanlinfang.cn](https://suanlinfang.cn)
 
 ### Get API-KEY
 
-1. Register at [https://suanlinfang.cn](https://suanlinfang.cn) (new users get ¥10 free trial credit)
+1. Register at [https://suanlinfang.cn](https://suanlinfang.cn) (new users get ¥5 free trial credit after binding a phone number)
 2. Create an API key (nk- prefix) at the API Key management page: [https://suanlinfang.cn/consume-web/api-keys.html](https://suanlinfang.cn/consume-web/api-keys.html)
 
 ### Generate SSE URL

@@ -20,7 +20,7 @@
 
 ### 获取 API-KEY
 
-1. 注册 [https://suanlinfang.cn](https://suanlinfang.cn)（新用户注册即送 ¥10 体验金）
+1. 注册 [https://suanlinfang.cn](https://suanlinfang.cn)（新用户绑定手机号后可领取 ¥5 体验金）
 2. 在「API Key 管理」页面创建 key（nk- 前缀）：[https://suanlinfang.cn/consume-web/api-keys.html](https://suanlinfang.cn/consume-web/api-keys.html)
 
 ### 生成 SSE URL
