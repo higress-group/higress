@@ -1,0 +1,1835 @@
+{
+  "openapi": "3.0.1",
+  "info": {
+    "title": "如约见招聘数据接口 / Ruyuejian Jobs & Exam API",
+    "version": "1.2.0",
+    "description": "如约见（英文 Ruyuejian，https://www.ruyuejian.com）是 AI 求职与职场成长平台，本接口是它的只读招聘数据入口。\n\n岗位数据由企业官方招聘页直接采集，非第三方岗位聚合；招考公告（公务员 / 事业单位）来自各级公务员主管部门、人社部门与用人单位官网，同样非第三方聚合。两类数据均按日刷新，不是实时数据。\n\n- 只读、无需 API Key、无需注册即可试用。\n- 匿名调用按来源 IP 计量每日配额，超限返回 429（`code=JOBS_QUOTA_EXCEEDED`），注册后可获得更高额度。岗位与招考公告各自独立计量，互不挤占。\n- 空结果代表该条件下确实没有匹配数据，不代表接口失败。\n- 招考公告的 `stage` / `daysLeft` 是本站按报名截止日推算的辅助字段，不是官方字段；`timePrecision` 标记为 `date` 的时间只有日期有效。\n\n招考岗位匹配（`POST /exams/match`）按用户字面条件对招考公告职位表做「可报 / 不可报 / 需核对」三态初筛，不构成报考建议；所传条件只用于本次计算，不落库、不写日志。",
+    "contact": {
+      "name": "如约见 Ruyuejian",
+      "url": "https://www.ruyuejian.com/mcp"
+    },
+    "x-logo": "https://www.ruyuejian.com/favicon.png"
+  },
+  "servers": [
+    {
+      "url": "https://www.ruyuejian.com/api"
+    }
+  ],
+  "paths": {
+    "/jobs/list": {
+      "get": {
+        "operationId": "search_jobs",
+        "summary": "搜索在招职位",
+        "description": "按职位名称关键词、城市、公司名搜索在招职位，返回职位摘要与官方招聘页链接。关键词请传短词（如「前端」「AI 产品经理」），不要传整句。所有条件为「与」关系，条件越多结果越少。",
+        "parameters": [
+          {
+            "name": "job_title",
+            "in": "query",
+            "required": false,
+            "description": "职位名称关键词（短词，非整句）。同时匹配标题与描述，因此命中里可能包含仅在描述中提到该词的其他岗位。",
+            "example": "算法",
+            "schema": {
+              "type": "string",
+              "maxLength": 80
+            }
+          },
+          {
+            "name": "location",
+            "in": "query",
+            "required": false,
+            "description": "城市名，按用户书写方式传入即可（如「北京」），不要转换成拼音 slug。",
+            "example": "上海",
+            "schema": {
+              "type": "string",
+              "maxLength": 40
+            }
+          },
+          {
+            "name": "company_name",
+            "in": "query",
+            "required": false,
+            "description": "公司名或其 distinctive 子串（如「腾讯」）。子串匹配，因此「腾讯」也可能返回「腾讯音乐」。",
+            "example": "字节",
+            "schema": {
+              "type": "string",
+              "maxLength": 80
+            }
+          },
+          {
+            "name": "recruitment_type",
+            "in": "query",
+            "required": false,
+            "description": "招聘类型。实习岗位在校招渠道下存储，查实习请传 campus。",
+            "example": "campus",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "social",
+                "campus"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "返回条数上限，默认 20，建议不超过 50。",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "偏移量，从 0 开始，最大 2000（超出返回 400）。结果按官方发布时间倒序排列。",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（如 offset 超过 2000、category 不在字典内）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "触发限流或当日额度用尽，body 内 code 为 JOBS_QUOTA_EXCEEDED / JOBS_ACCESS_DENIED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/detail/{id}": {
+      "get": {
+        "operationId": "get_job_detail",
+        "summary": "获取单个职位详情",
+        "description": "按 search_jobs 返回的职位 id 获取详情：岗位职责与要求正文、官方招聘页链接、发布与采集时间。id 必须是返回结果里的原始 UUID，禁止推测或拼接。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "职位 UUID，取自 search_jobs 结果中的 id 字段。",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobDetailResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "岗位不存在或已下架",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "触发限流或当日额度用尽",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/companies": {
+      "get": {
+        "operationId": "search_companies",
+        "summary": "搜索在招企业",
+        "description": "返回当前有在招职位的企业清单（含在招职位数与城市分布），可按职位关键词、城市、招聘类型收窄。用于回答「哪些公司在招某类岗位」。无筛选条件时返回全量企业，建议始终带上收窄条件。",
+        "parameters": [
+          {
+            "name": "job_title",
+            "in": "query",
+            "required": false,
+            "description": "职位名称关键词，只保留有命中职位的企业。",
+            "example": "测试",
+            "schema": {
+              "type": "string",
+              "maxLength": 80
+            }
+          },
+          {
+            "name": "location",
+            "in": "query",
+            "required": false,
+            "description": "城市名（如「深圳」），只保留在该城市有命中职位的企业。",
+            "schema": {
+              "type": "string",
+              "maxLength": 40
+            }
+          },
+          {
+            "name": "recruitment_type",
+            "in": "query",
+            "required": false,
+            "description": "招聘类型。查校招/实习传 campus。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "social",
+                "campus"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanyListResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "触发限流或当日额度用尽",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/campus-timeline": {
+      "get": {
+        "operationId": "get_campus_timeline",
+        "summary": "校招批次时间线",
+        "description": "返回当前校招季各企业的网申批次时间线（开始/截止时间、来源链接、置信度）与总量统计，用于回答「某公司校招什么时候开/截止」。时间线为按日维护的公开信息，个别企业可能缺失或时间调整，回答时需说明以企业官方公告为准。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampusTimelineResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "触发限流或当日额度用尽",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/exams/notices": {
+      "get": {
+        "operationId": "search_exam_notices",
+        "summary": "搜索公务员 / 事业单位招考公告",
+        "description": "按考试类型、省份、城市、阶段与关键词搜索公务员、事业单位等官方招考公告，返回公告摘要、报名起止、准考证打印、笔试与面试时间、招录人数、官方公告链接，以及公告原文公布时的报名人数 / 竞争比。\n\n公告来自各级公务员主管部门、人社部门与用人单位官网，非第三方聚合；按日刷新，不是实时数据。同一公告被多个官方站点转载时折叠为一条，sourceCount 给出官方来源数。\n\nstage 与 daysLeft 是本站按报名截止日推算的辅助字段，不是官方字段；timePrecision 标记为 date 的时间只有日期有效，转述时不要补具体时刻。带 q 且未指定 sort 时按相关度排序（字面 + trigram + 语义召回）；applicantCount / competitionRatio 仅在公告原文公布时返回，不得估算。空结果表示该条件下确实没有公告，不代表接口失败。",
+        "parameters": [
+          {
+            "name": "exam_type",
+            "in": "query",
+            "required": false,
+            "description": "考试类型。不传则不限类型。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "civil_national",
+                "civil_provincial",
+                "public_institution",
+                "teacher",
+                "medical",
+                "sanzhi",
+                "xuandiao",
+                "linxuan",
+                "military_civilian",
+                "other"
+              ]
+            }
+          },
+          {
+            "name": "province",
+            "in": "query",
+            "required": false,
+            "description": "省级地区名，按用户书写方式传入（如「广东」「北京」）；「全国」匹配国考等全国性公告。不要转成拼音。",
+            "example": "广东",
+            "schema": {
+              "type": "string",
+              "maxLength": 32
+            }
+          },
+          {
+            "name": "city",
+            "in": "query",
+            "required": false,
+            "description": "城市名，按用户书写方式传入（如「广州」）。匹配公告城市字段，不要转成拼音。",
+            "example": "广州",
+            "schema": {
+              "type": "string",
+              "maxLength": 32
+            }
+          },
+          {
+            "name": "stage",
+            "in": "query",
+            "required": false,
+            "description": "生命周期阶段（本站按报名截止日推算，非官方字段）：apply_open=正在报名（默认，避免误返回已截止公告）、upcoming=报名未开始、apply_closed=报名已截止、exam_done=笔试已结束、published=公告未给出截止时间。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "apply_open",
+                "upcoming",
+                "apply_closed",
+                "exam_done",
+                "published"
+              ],
+              "default": "apply_open"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "自由关键词，匹配公告标题与主办单位（如「计算机」「教育局」）。",
+            "example": "计算机",
+            "schema": {
+              "type": "string",
+              "maxLength": 60
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "description": "结果排序。deadline=报名截止由近到远（只覆盖未来 30 天内截止的公告）；latest=按官方发布日期倒序；relevance=本站相关度（标题字面 + trigram + 语义召回）。不传时：带 q 按相关度，否则按 deadline；stage=apply_closed 或 exam_done 不传或传 deadline 时按 latest。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "deadline",
+                "latest",
+                "relevance"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "返回条数上限，默认 20，最大 50。",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "偏移量，从 0 开始，最大 500（超出按 500 处理）。",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功。空数组表示该条件下确实没有公告。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamNoticeListResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "触发限流或当日额度用尽（招考公告使用独立配额，与岗位配额互不挤占；错误码沿用 JOBS_QUOTA_EXCEEDED / JOBS_CHANNEL_QUOTA_EXCEEDED / JOBS_ACCESS_DENIED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/exams/notices/{id}": {
+      "get": {
+        "operationId": "get_exam_notice",
+        "summary": "获取单条招考公告详情",
+        "description": "按 search_exam_notices 返回的公告 id 获取详情：公告正文（受来源转载策略限制）、时间线、官方附件、面试名单与汇总、相关公告、招考专题时间线、同一公告的其他官方来源与咨询电话。id 必须是返回结果里的原始 UUID，禁止推测或拼接。\n\n下架或过期公告只保留标题与来源壳页，正文 / 时间 / 职位 / 报名入口会被剥离。日期必须原样引用；timePrecision 标记为 date 的时间只有日期有效。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "公告 UUID，取自 search_exam_notices 结果中的 id 字段。",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamNoticeDetailResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "公告不存在或已下架（body 内 code 为 NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "触发限流或当日额度用尽（独立招考配额）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/exams/match": {
+      "post": {
+        "operationId": "match_exam_positions",
+        "summary": "招考岗位匹配初筛（「测测你能报哪些岗位」）",
+        "description": "按用户填写的字面条件（学历、专业、政治面貌、基层工作年限、户籍省）对当前招考公告的职位表做三态初筛，按公告分组返回 可报(ok) / 不可报(no) / 需核对(review) 结论与各维度原因。\n\n这是按职位表字面条件的初筛，不构成报考建议或官方资格判定；「可报」与「需核对」均须以公告原文（sourceUrl）和招录机关咨询电话（consultPhones / consultPhone）为准。至少填写 education / major / politicalStatus / grassrootsYears / householdProvince 之一，否则返回 400（code=EMPTY_CRITERIA）。\n\n条件只用于本次计算：如约见不保存所传条件、不写日志。专业名称未能解析到官方专业目录时 summary.major 为 null 且可能给出 majorSuggestions，须向用户确认，不要自行挑选或编造判定。同一公告内职位按 可报 > 需核对 > 不可报 排序，公告分组按 可报数 > 需核对数 > 报名截止日 排序。招考公告按日刷新，非实时数据。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "匹配条件与分页参数；至少填写 education / major / politicalStatus / grassrootsYears / householdProvince 之一。",
+                "properties": {
+                  "education": {
+                    "type": "string",
+                    "maxLength": 16,
+                    "description": "最高学历，按用户说法传入（如「本科」「硕士」「博士」「大专」）。"
+                  },
+                  "major": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "专业名称，按用户说法传入（如「计算机科学与技术」）。匹配官方专业目录，不要编造目录代码。"
+                  },
+                  "politicalStatus": {
+                    "type": "string",
+                    "maxLength": 16,
+                    "description": "政治面貌（如「中共党员」「共青团员」「群众」）。"
+                  },
+                  "grassrootsYears": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 40,
+                    "description": "基层工作年限（年）；0 表示无。"
+                  },
+                  "householdProvince": {
+                    "type": "string",
+                    "maxLength": 32,
+                    "description": "户籍所在省级行政区名，按用户说法传入（如「广东」）。"
+                  },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "open",
+                      "all"
+                    ],
+                    "default": "open",
+                    "description": "检查范围：open（默认）=正在报名 / 报名未开始的公告；all=全部已发布公告。"
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10,
+                    "default": 5,
+                    "description": "返回的公告分组数上限。"
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 0,
+                    "description": "公告分组偏移量，从 0 开始。"
+                  },
+                  "positions_limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "default": 20,
+                    "description": "每个公告分组返回的职位条数上限。"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功（按公告分组的初筛结果；无匹配时 groups 为空数组）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamMatchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "未填写任何匹配条件（code=EMPTY_CRITERIA）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "触发限流或当日额度用尽（独立招考配额）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "JobSummary": {
+        "type": "object",
+        "description": "职位摘要（列表项）。薪资区间在多数官方招聘页不公开，故本接口不返回薪资；skills 大多为空，空不代表不要求技能。",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "职位 UUID，用于查询详情"
+          },
+          "title": {
+            "type": "string",
+            "description": "职位名称"
+          },
+          "company": {
+            "type": "string",
+            "description": "公司名称"
+          },
+          "company_slug": {
+            "type": "string",
+            "nullable": true,
+            "description": "公司站内标识，可拼成 https://www.ruyuejian.com/company/{company_slug}"
+          },
+          "location": {
+            "type": "string",
+            "description": "工作地点"
+          },
+          "category": {
+            "type": "string",
+            "nullable": true,
+            "description": "职位一级分类"
+          },
+          "subcategory": {
+            "type": "string",
+            "nullable": true,
+            "description": "职位二级分类"
+          },
+          "recruitment_type": {
+            "type": "string",
+            "nullable": true,
+            "description": "招聘类型：social 社招，campus 校招（含实习）"
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "技能标签，多数官方招聘页不公开，通常为空数组"
+          },
+          "experience_required": {
+            "type": "string",
+            "nullable": true,
+            "description": "经验要求原文"
+          },
+          "education_required": {
+            "type": "string",
+            "nullable": true,
+            "description": "学历要求原文"
+          },
+          "source_url": {
+            "type": "string",
+            "nullable": true,
+            "description": "企业官方招聘页原文链接；为 null 时表示原文链接暂缺，应如实说明，不得编造"
+          },
+          "source_name": {
+            "type": "string",
+            "nullable": true,
+            "description": "来源标识（企业内部招聘系统代号）"
+          },
+          "source_posted_at": {
+            "type": "string",
+            "nullable": true,
+            "description": "官方页面标注的发布时间（ISO 8601）"
+          },
+          "posted_at": {
+            "type": "string",
+            "description": "本站首次收录时间（ISO 8601）"
+          }
+        }
+      },
+      "JobDetail": {
+        "type": "object",
+        "description": "职位详情。",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "company": {
+            "type": "string"
+          },
+          "companySlug": {
+            "type": "string",
+            "nullable": true
+          },
+          "location": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string",
+            "nullable": true
+          },
+          "subcategory": {
+            "type": "string",
+            "nullable": true
+          },
+          "description": {
+            "type": "string",
+            "description": "岗位职责与任职要求正文（官方页面原文）"
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "experienceRequired": {
+            "type": "string",
+            "nullable": true
+          },
+          "educationRequired": {
+            "type": "string",
+            "nullable": true
+          },
+          "recruitmentType": {
+            "type": "string",
+            "nullable": true
+          },
+          "sourceUrl": {
+            "type": "string",
+            "nullable": true,
+            "description": "企业官方招聘页原文链接；为 null 时如实说明原文链接暂缺"
+          },
+          "sourceName": {
+            "type": "string",
+            "nullable": true
+          },
+          "sourcePostedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "postedAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "landingPath": {
+            "type": "string",
+            "description": "对应城市×分类站内落地页路径"
+          }
+        }
+      },
+      "Company": {
+        "type": "object",
+        "properties": {
+          "company": {
+            "type": "string",
+            "description": "公司名称"
+          },
+          "company_type": {
+            "type": "string",
+            "nullable": true,
+            "description": "企业类型"
+          },
+          "job_count": {
+            "type": "integer",
+            "description": "该企业在招职位数（按日刷新）"
+          },
+          "locations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "该企业在招城市/地点，门店类企业可能很长"
+          },
+          "slug": {
+            "type": "string",
+            "nullable": true,
+            "description": "公司站内标识，可拼成 https://www.ruyuejian.com/company/{slug}"
+          }
+        }
+      },
+      "CampusTimelinePhase": {
+        "type": "object",
+        "properties": {
+          "season": {
+            "type": "string",
+            "description": "批次季节，如 2027秋招"
+          },
+          "phase": {
+            "type": "string",
+            "description": "批次阶段名称"
+          },
+          "startDate": {
+            "type": "string",
+            "nullable": true,
+            "description": "网申开始日期；为 null 表示官方未公布"
+          },
+          "endDate": {
+            "type": "string",
+            "nullable": true,
+            "description": "网申截止日期；为 null 表示官方未公布或滚动开放"
+          },
+          "sourceUrl": {
+            "type": "string",
+            "nullable": true,
+            "description": "时间信息来源链接"
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "description": "置信度，low 表示来自二手信息，转述时必须说明"
+          },
+          "note": {
+            "type": "string",
+            "nullable": true,
+            "description": "补充说明"
+          }
+        }
+      },
+      "CampusTimelineEntry": {
+        "type": "object",
+        "properties": {
+          "company": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string",
+            "nullable": true
+          },
+          "industry": {
+            "type": "string",
+            "nullable": true
+          },
+          "phases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CampusTimelinePhase"
+            }
+          },
+          "campusActive": {
+            "type": "integer",
+            "description": "该企业在招校招职位数"
+          },
+          "campusNew7d": {
+            "type": "integer",
+            "description": "该企业近 7 天新增校招职位数"
+          }
+        }
+      },
+      "CampusTimeline": {
+        "type": "object",
+        "properties": {
+          "asOf": {
+            "type": "string",
+            "description": "数据日期（北京时区，YYYY-MM-DD）"
+          },
+          "year": {
+            "type": "integer"
+          },
+          "totals": {
+            "type": "object",
+            "properties": {
+              "timelineCompanies": {
+                "type": "integer"
+              },
+              "campusCompaniesActive": {
+                "type": "integer"
+              },
+              "campusJobsActive": {
+                "type": "integer"
+              },
+              "campusJobsNew7d": {
+                "type": "integer"
+              }
+            }
+          },
+          "timeline": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CampusTimelineEntry"
+            }
+          },
+          "recentCampusJobs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "company": {
+                  "type": "string"
+                },
+                "location": {
+                  "type": "string"
+                },
+                "postedAt": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "JobListResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "jobs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/JobSummary"
+                }
+              },
+              "total": {
+                "type": "integer",
+                "description": "符合条件的在招职位总数（不是本页条数）"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "offset": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "JobDetailResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "data": {
+            "$ref": "#/components/schemas/JobDetail"
+          }
+        }
+      },
+      "CompanyListResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "companies": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Company"
+                }
+              },
+              "total": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "CampusTimelineResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "data": {
+            "$ref": "#/components/schemas/CampusTimeline"
+          }
+        }
+      },
+      "ExamNoticeSummary": {
+        "type": "object",
+        "description": "招考公告摘要（列表项）。同一公告被多个官方站点转载时折叠为一条，sourceCount 为官方来源数。",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "公告 UUID，用于查询详情"
+          },
+          "title": {
+            "type": "string",
+            "description": "官方公告标题原文"
+          },
+          "examType": {
+            "type": "string",
+            "enum": [
+              "civil_national",
+              "civil_provincial",
+              "public_institution",
+              "teacher",
+              "medical",
+              "sanzhi",
+              "xuandiao",
+              "linxuan",
+              "military_civilian",
+              "other"
+            ],
+            "description": "考试类型"
+          },
+          "examTypeLabel": {
+            "type": "string",
+            "description": "考试类型中文标签，如 省考 / 事业单位 / 国考"
+          },
+          "province": {
+            "type": "string",
+            "nullable": true,
+            "description": "省级地区；全国性公告可为「全国」或 null"
+          },
+          "city": {
+            "type": "string",
+            "nullable": true,
+            "description": "市级地区（公告写明时才有）"
+          },
+          "organizer": {
+            "type": "string",
+            "nullable": true,
+            "description": "公告中给出的主管部门或用人单位原文"
+          },
+          "recruitCount": {
+            "type": "integer",
+            "nullable": true,
+            "description": "公告公布的招录人数；未公布为 null"
+          },
+          "sourcePostedAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "官方站点发布日期（ISO 8601）"
+          },
+          "applyStartAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "报名开始时间（ISO 8601）；未公布为 null"
+          },
+          "applyEndAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "报名截止时间（ISO 8601）。须原样转述，不得换算、取整或推断；为 null 时报名时间见原文。"
+          },
+          "writtenExamAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "笔试时间（ISO 8601）；timePrecision.written_exam_at 为 date 时只有日期有效，不要补具体时刻。"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "published",
+              "upcoming",
+              "apply_open",
+              "apply_closed",
+              "exam_done",
+              "archived",
+              "delisted"
+            ],
+            "description": "本站按报名截止日推算的生命周期阶段，非官方字段"
+          },
+          "daysLeft": {
+            "type": "integer",
+            "nullable": true,
+            "description": "距报名截止的自然日数，仅 apply_open 时给出；为估算值，需提示用户以官方页面为准"
+          },
+          "summaryShort": {
+            "type": "string",
+            "nullable": true,
+            "description": "由结构化字段拼装的摘要，非模型生成"
+          },
+          "sourceKey": {
+            "type": "string",
+            "description": "来源站点标识"
+          },
+          "sourceName": {
+            "type": "string",
+            "description": "来源站点名称"
+          },
+          "sourceUrl": {
+            "type": "string",
+            "description": "官方公告原文链接（回答时的主引用）"
+          },
+          "sourcePriority": {
+            "type": "integer",
+            "description": "来源优先级，数字越小越优先"
+          },
+          "applyUrl": {
+            "type": "string",
+            "nullable": true,
+            "description": "公告给出的官方报名入口；未给出为 null"
+          },
+          "sourceCount": {
+            "type": "integer",
+            "description": "转载同一公告的官方来源数"
+          },
+          "qualityFlags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "机器质量标记（needs_review / low_confidence_dates / positions_unparsed / ocr_low_confidence 等）；带标记的字段需以官方原文为准"
+          },
+          "timePrecision": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "逐字段时间精度：minute 或 date；date 表示没有官方时刻"
+          },
+          "positionsCount": {
+            "type": "integer",
+            "description": "已解析的职位表行数；0 表示未解析（见 qualityFlags）"
+          },
+          "noticeKind": {
+            "type": "string",
+            "description": "公告归类（正文 / 职位表等）"
+          },
+          "applicantCount": {
+            "type": "integer",
+            "nullable": true,
+            "description": "官方公布的报名或通过资格审查人数；未公布为 null"
+          },
+          "applicantCountLabel": {
+            "type": "string",
+            "nullable": true,
+            "description": "人数的官方口径说明"
+          },
+          "competitionRatio": {
+            "type": "number",
+            "nullable": true,
+            "description": "报名人数 / 招录人数；仅在两者都有官方数字时给出"
+          },
+          "recruitCountSource": {
+            "type": "string",
+            "nullable": true,
+            "enum": ["body", "positions_sum", "llm", "manual"],
+            "description": "recruitCount 的来源：body=公告正文写明；positions_sum=正文未写总数、由官方职位表人数汇总；llm=模型抽取；manual=人工校正。positions_sum / llm 的数字不得表述为公告原文引用"
+          }
+        }
+      },
+      "ExamNoticeDetail": {
+        "type": "object",
+        "description": "招考公告详情。bodyPolicy=full 时给全文（已脱敏），excerpt 时只给前 600 字节选，link_only 时不给正文。",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "description": "官方公告标题原文"
+          },
+          "examType": {
+            "type": "string",
+            "enum": [
+              "civil_national",
+              "civil_provincial",
+              "public_institution",
+              "teacher",
+              "medical",
+              "sanzhi",
+              "xuandiao",
+              "linxuan",
+              "military_civilian",
+              "other"
+            ]
+          },
+          "examTypeLabel": {
+            "type": "string"
+          },
+          "province": {
+            "type": "string",
+            "nullable": true
+          },
+          "city": {
+            "type": "string",
+            "nullable": true
+          },
+          "organizer": {
+            "type": "string",
+            "nullable": true
+          },
+          "recruitCount": {
+            "type": "integer",
+            "nullable": true
+          },
+          "sourcePostedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "applyStartAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "applyEndAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "报名截止时间；为 null 时报名时间见原文。下架公告该字段为 null。"
+          },
+          "writtenExamAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "published",
+              "upcoming",
+              "apply_open",
+              "apply_closed",
+              "exam_done",
+              "archived",
+              "delisted"
+            ],
+            "description": "本站按报名截止日推算，非官方字段"
+          },
+          "daysLeft": {
+            "type": "integer",
+            "nullable": true
+          },
+          "summaryShort": {
+            "type": "string",
+            "nullable": true
+          },
+          "sourceKey": {
+            "type": "string"
+          },
+          "sourceName": {
+            "type": "string"
+          },
+          "sourceUrl": {
+            "type": "string",
+            "description": "官方公告原文链接（主引用）"
+          },
+          "sourcePriority": {
+            "type": "integer"
+          },
+          "applyUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "sourceCount": {
+            "type": "integer"
+          },
+          "qualityFlags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "机器质量标记；带标记的字段需以官方原文为准"
+          },
+          "timePrecision": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "逐字段时间精度：minute 或 date"
+          },
+          "positionsCount": {
+            "type": "integer"
+          },
+          "noticeKind": {
+            "type": "string"
+          },
+          "applicantCount": {
+            "type": "integer",
+            "nullable": true
+          },
+          "applicantCountLabel": {
+            "type": "string",
+            "nullable": true
+          },
+          "competitionRatio": {
+            "type": "number",
+            "nullable": true
+          },
+          "recruitCountSource": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "description": "公告库内状态：published / archived / delisted 等"
+          },
+          "bodyPolicy": {
+            "type": "string",
+            "enum": [
+              "full",
+              "excerpt",
+              "link_only"
+            ],
+            "description": "来源转载策略：full=全文（已脱敏）、excerpt=前 600 字节选、link_only=只给标题与链接"
+          },
+          "bodyText": {
+            "type": "string",
+            "nullable": true,
+            "description": "公告正文（bodyPolicy=full 时）；其余情况为 null"
+          },
+          "bodyExcerpt": {
+            "type": "string",
+            "nullable": true,
+            "description": "公告正文节选（bodyPolicy=excerpt 时，前 600 字）"
+          },
+          "timeline": {
+            "type": "array",
+            "description": "公告给出的时间节点（发布 / 报名开始 / 报名截止 / 准考证 / 笔试 / 面试）；只包含原文写明的节点",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "precision": {
+                  "type": "string",
+                  "enum": [
+                    "minute",
+                    "date"
+                  ],
+                  "description": "date 表示该节点只有日期有效"
+                }
+              }
+            }
+          },
+          "attachments": {
+            "type": "array",
+            "description": "官方站点上的附件（职位表、公告 PDF 等）；如约见不托管，须链接到官方 URL",
+            "items": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "kind": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "eligibility": {
+            "type": "object",
+            "nullable": true,
+            "description": "从职位表汇总的报考条件（学历 / 专业 / 政治面貌 / 基层年限等）；无职位表时为 null，且不是官方资格声明"
+          },
+          "consultPhones": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "公告公布的咨询电话；报考条件问题应引导用户咨询"
+          },
+          "contentUpdatedAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "正文内容最近变更时间（ISO 8601）"
+          },
+          "lastSeenAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "最近一次在官方站点看到该公告的时间（ISO 8601）"
+          },
+          "otherSources": {
+            "type": "array",
+            "description": "转载同一公告的其他官方来源",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "sourceName": {
+                  "type": "string"
+                },
+                "sourceUrl": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "indexable": {
+            "type": "boolean",
+            "description": "是否满足站内索引条件（内部字段）"
+          },
+          "generatedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "ExamNoticeListResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ExamNoticeSummary"
+                },
+                "description": "已折叠的公告列表；空数组表示该条件下确实没有公告"
+              },
+              "total": {
+                "type": "integer",
+                "description": "符合条件的公告总数（折叠后，不是本页条数）"
+              },
+              "hasMore": {
+                "type": "boolean",
+                "description": "是否还有下一页（offset + items.length < total）"
+              }
+            }
+          },
+          "meta": {
+            "type": "object",
+            "properties": {
+              "stale": {
+                "type": "boolean",
+                "description": "部分官方来源未按期刷新；为 true 时需提示用户时间可能滞后于官方页面"
+              },
+              "generatedAt": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "ExamNoticeDetailResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ExamNoticeDetail"
+          },
+          "meta": {
+            "type": "object",
+            "properties": {
+              "stale": {
+                "type": "boolean"
+              },
+              "generatedAt": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": false
+          },
+          "error": {
+            "type": "string",
+            "description": "错误说明文案"
+          },
+          "code": {
+            "type": "string",
+            "description": "机器可读错误码，如 OFFSET_LIMIT / JOBS_QUOTA_EXCEEDED / JOBS_ACCESS_DENIED"
+          }
+        }
+      },
+      "ExamMatchDimension": {
+        "type": "object",
+        "properties": {
+          "dim": {
+            "type": "string",
+            "description": "维度代码：education / major / political / grassroots / household / fresh_graduate"
+          },
+          "label": {
+            "type": "string",
+            "description": "维度中文名"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "no",
+              "review"
+            ]
+          },
+          "requirement": {
+            "type": "string",
+            "nullable": true,
+            "description": "职位表该维度的原文要求；未写明为 null"
+          },
+          "note": {
+            "type": "string",
+            "description": "判定原因"
+          }
+        }
+      },
+      "ExamMatchedPosition": {
+        "type": "object",
+        "description": "招考职位表的一行及本站三态初筛结论（非官方资格判定）。",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "positionCode": {
+            "type": "string",
+            "nullable": true,
+            "description": "职位代码"
+          },
+          "department": {
+            "type": "string",
+            "nullable": true,
+            "description": "招录单位 / 部门"
+          },
+          "positionName": {
+            "type": "string",
+            "nullable": true,
+            "description": "职位名称"
+          },
+          "region": {
+            "type": "string",
+            "nullable": true,
+            "description": "工作地区"
+          },
+          "headcount": {
+            "type": "integer",
+            "nullable": true,
+            "description": "招录人数"
+          },
+          "education": {
+            "type": "string",
+            "nullable": true,
+            "description": "学历要求原文"
+          },
+          "major": {
+            "type": "string",
+            "nullable": true,
+            "description": "专业要求原文"
+          },
+          "politicalStatus": {
+            "type": "string",
+            "nullable": true,
+            "description": "政治面貌要求原文"
+          },
+          "grassrootsYears": {
+            "type": "string",
+            "nullable": true,
+            "description": "基层工作经历要求原文"
+          },
+          "otherRequirements": {
+            "type": "string",
+            "nullable": true,
+            "description": "其他要求原文"
+          },
+          "consultPhone": {
+            "type": "string",
+            "nullable": true,
+            "description": "招录机关咨询电话"
+          },
+          "ocrLowConfidence": {
+            "type": "boolean",
+            "description": "该职业行来自低置信度 OCR；为 true 时须提示用户到官方公告核对"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "no",
+              "review"
+            ],
+            "description": "三态初筛：ok=可报，no=不可报，review=需核对；本站推算，非官方判定"
+          },
+          "verdictLabel": {
+            "type": "string",
+            "description": "中文标签：可报 / 不可报 / 需核对"
+          },
+          "dims": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExamMatchDimension"
+            }
+          }
+        }
+      },
+      "ExamMatchGroup": {
+        "type": "object",
+        "properties": {
+          "notice": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "公告 UUID"
+              },
+              "title": {
+                "type": "string",
+                "description": "官方公告标题原文"
+              },
+              "examTypeLabel": {
+                "type": "string",
+                "description": "考试类型中文标签"
+              },
+              "province": {
+                "type": "string",
+                "nullable": true
+              },
+              "city": {
+                "type": "string",
+                "nullable": true
+              },
+              "stage": {
+                "type": "string",
+                "description": "本站按报名截止日推算的生命周期阶段，非官方字段"
+              },
+              "applyStartAt": {
+                "type": "string",
+                "nullable": true,
+                "description": "报名开始时间（ISO 8601）"
+              },
+              "applyEndAt": {
+                "type": "string",
+                "nullable": true,
+                "description": "报名截止时间（ISO 8601）；须原样引用"
+              },
+              "writtenExamAt": {
+                "type": "string",
+                "nullable": true,
+                "description": "笔试时间（ISO 8601）；只有日期有效，不要补具体时刻"
+              },
+              "daysLeft": {
+                "type": "integer",
+                "nullable": true,
+                "description": "距报名截止的自然日数，仅 apply_open 时给出；为估算值"
+              },
+              "organizer": {
+                "type": "string",
+                "nullable": true,
+                "description": "主管部门或用人单位原文"
+              },
+              "sourceName": {
+                "type": "string",
+                "description": "官方来源站点名称"
+              },
+              "sourceUrl": {
+                "type": "string",
+                "description": "官方公告原文链接（回答时的主引用）"
+              },
+              "sitePath": {
+                "type": "string",
+                "description": "如约见公告页路径，前拼 https://www.ruyuejian.com 即本站链接"
+              },
+              "consultPhones": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "公告公布的官方咨询电话"
+              }
+            }
+          },
+          "counts": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "integer",
+                "description": "该公告本次判定覆盖的职位总数"
+              },
+              "ok": {
+                "type": "integer",
+                "description": "可报职位数"
+              },
+              "review": {
+                "type": "integer",
+                "description": "需核对职位数"
+              },
+              "no": {
+                "type": "integer",
+                "description": "不可报职位数"
+              }
+            }
+          },
+          "positions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExamMatchedPosition"
+            }
+          },
+          "positionsTotal": {
+            "type": "integer",
+            "description": "该公告判定覆盖的职位总数"
+          },
+          "positionsHasMore": {
+            "type": "boolean",
+            "description": "该公告是否还有未返回的职位"
+          }
+        }
+      },
+      "ExamMatchResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "summary": {
+                "type": "object",
+                "properties": {
+                  "okPositions": {
+                    "type": "integer",
+                    "description": "本次扫描命中的可报职位总数"
+                  },
+                  "reviewPositions": {
+                    "type": "integer",
+                    "description": "需核对职位总数"
+                  },
+                  "noticesWithOk": {
+                    "type": "integer",
+                    "description": "含至少一个可报职位的公告数"
+                  },
+                  "noticesScanned": {
+                    "type": "integer",
+                    "description": "本次扫描的公告数"
+                  },
+                  "positionsScanned": {
+                    "type": "integer",
+                    "description": "本次扫描的职位数"
+                  },
+                  "truncated": {
+                    "type": "boolean",
+                    "description": "扫描触及职位上限；为 true 时计数为部分结果（下限）"
+                  },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "open",
+                      "all"
+                    ]
+                  },
+                  "majorInput": {
+                    "type": "string",
+                    "nullable": true,
+                    "description": "用户传入的专业名称原值"
+                  },
+                  "major": {
+                    "type": "object",
+                    "nullable": true,
+                    "description": "从官方专业目录解析出的专业；未能解析为 null，须向用户确认，不要自行选定",
+                    "properties": {
+                      "code": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "catalog": {
+                        "type": "string",
+                        "description": "目录类别，如 undergraduate / graduate"
+                      },
+                      "year": {
+                        "type": "integer",
+                        "description": "官方目录年度版本"
+                      },
+                      "level": {
+                        "type": "string",
+                        "description": "major=专业，discipline=一级学科"
+                      },
+                      "discipline": {
+                        "type": "object",
+                        "nullable": true,
+                        "properties": {
+                          "code": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "category": {
+                        "type": "object",
+                        "nullable": true,
+                        "properties": {
+                          "code": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "majorSuggestions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "专业未能解析时的候选专业名；须向用户确认，不得自行挑选"
+                  },
+                  "disclaimer": {
+                    "type": "string",
+                    "description": "必须随结果展示的免责声明"
+                  }
+                }
+              },
+              "groups": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ExamMatchGroup"
+                }
+              },
+              "total": {
+                "type": "integer",
+                "description": "有职位可判定的公告分组总数"
+              },
+              "hasMore": {
+                "type": "boolean",
+                "description": "是否还有更多公告分组（offset + groups.length < total）"
+              },
+              "generatedAt": {
+                "type": "string",
+                "description": "本次判定生成时间（ISO 8601）"
+              }
+            }
+          },
+          "meta": {
+            "type": "object",
+            "properties": {
+              "generatedAt": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
