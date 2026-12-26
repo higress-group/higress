@@ -1219,3 +1219,52 @@ func multiRuleResp(items ...[3]int) []byte {
 	}
 	return b
 }
+
+// TestParseConfigRejectsMultipleTimeWindows verifies at the plugin-host
+// level (the same OnPluginStart path the gateway exercises when loading a
+// WasmPlugin) that a configuration setting more than one time window fails
+// to start instead of silently picking a random window.
+func TestParseConfigRejectsMultipleTimeWindows(t *testing.T) {
+	test.RunGoTest(t, func(t *testing.T) {
+		redis := map[string]interface{}{
+			"service_name": "redis.static",
+			"service_port": 6379,
+		}
+
+		t.Run("global threshold with multiple time windows", func(t *testing.T) {
+			data, _ := json.Marshal(map[string]interface{}{
+				"rule_name": "routeA-global-limit-multi-window",
+				"global_threshold": map[string]interface{}{
+					"query_per_second": 10,
+					"query_per_minute": 1000,
+				},
+				"redis": redis,
+			})
+			host, status := test.NewTestHost(data)
+			defer host.Reset()
+			require.Equal(t, types.OnPluginStartStatusFailed, status)
+		})
+
+		t.Run("limit key with multiple time windows", func(t *testing.T) {
+			data, _ := json.Marshal(map[string]interface{}{
+				"rule_name": "routeA-header-limit-multi-window",
+				"rule_items": []map[string]interface{}{
+					{
+						"limit_by_header": "x-api-key",
+						"limit_keys": []map[string]interface{}{
+							{
+								"key":              "test-key-123",
+								"query_per_minute": 100,
+								"query_per_hour":   1000,
+							},
+						},
+					},
+				},
+				"redis": redis,
+			})
+			host, status := test.NewTestHost(data)
+			defer host.Reset()
+			require.Equal(t, types.OnPluginStartStatusFailed, status)
+		})
+	})
+}
