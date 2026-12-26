@@ -80,6 +80,9 @@ func getSplitPos(header string) int {
 
 func extraceHttpFrame(frame string) ([][2]string, []byte, error) {
 	pos := strings.Index(frame, "\n\n")
+	if pos == -1 {
+		return nil, nil, errors.New("invalid http frame.")
+	}
 	headers := [][2]string{}
 	for _, header := range strings.Split(frame[:pos], "\n") {
 		splitPos := getSplitPos(header)

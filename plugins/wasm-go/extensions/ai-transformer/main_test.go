@@ -573,3 +573,8 @@ func TestCompleteFlow(t *testing.T) {
 		})
 	})
 }
+
+func TestExtraceHttpFrameWithoutSeparator(t *testing.T) {
+	_, _, err := extraceHttpFrame("Content-Type: application/json")
+	require.Error(t, err)
+}
