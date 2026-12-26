@@ -421,3 +421,39 @@ func TestParseClusterKeyRateLimitConfig_RejectsMultipleTimeWindows(t *testing.T)
 		})
 	}
 }
+
+// TestParseClusterKeyRateLimitConfig_MissingTimeWindow 覆盖「一个时间窗口都没配」的报错分支，与 ai-token-ratelimit 侧对齐。
+func TestParseClusterKeyRateLimitConfig_MissingTimeWindow(t *testing.T) {
+	tests := []struct {
+		name string
+		json string
+		want string
+	}{
+		{
+			name: "GlobalThreshold",
+			json: `{
+				"rule_name": "missing-window-global",
+				"global_threshold": {"rejected_code": 429}
+			}`,
+			want: "failed to parse global_threshold: one of 'query_per_second', 'query_per_minute', 'query_per_hour', or 'query_per_day' must be set for global_threshold",
+		},
+		{
+			name: "LimitKey",
+			json: `{
+				"rule_name": "missing-window-key",
+				"rule_items": [{
+					"limit_by_header": "x-user",
+					"limit_keys": [{"key": "alice"}]
+				}]
+			}`,
+			want: "failed to parse rule_item in rule_items: one of 'query_per_second', 'query_per_minute', 'query_per_hour', or 'query_per_day' must be set for key: alice",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var config ClusterKeyRateLimitConfig
+			assert.EqualError(t, ParseClusterKeyRateLimitConfig(gjson.Parse(tt.json), &config), tt.want)
+		})
+	}
+}

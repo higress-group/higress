@@ -267,7 +267,7 @@ func parseGlobalThreshold(item gjson.Result) (*GlobalThreshold, error) {
 		return nil, err
 	}
 	if timeWindowKey == "" {
-		return nil, errors.New("one of 'token_per_second', 'token_per_minute', 'token_per_hour', or 'token_per_day' must be set for global_threshold")
+		return nil, fmt.Errorf("one of %s must be set for global_threshold", timeWindowNames())
 	}
 	if count <= 0 {
 		return nil, fmt.Errorf("'%s' must be a positive integer, got %d", timeWindowKey, count)
@@ -432,7 +432,7 @@ func createConfigItemFromRate(item gjson.Result, itemType LimitConfigItemType, k
 		return nil, fmt.Errorf("invalid time window for key '%s': %w", key, err)
 	}
 	if timeWindowKey == "" {
-		return nil, errors.New("one of 'token_per_second', 'token_per_minute', 'token_per_hour', or 'token_per_day' must be set for key: " + key)
+		return nil, fmt.Errorf("one of %s must be set for key: %s", timeWindowNames(), key)
 	}
 	if count <= 0 {
 		return nil, fmt.Errorf("'%s' must be a positive integer for key '%s', got %d", timeWindowKey, key, count)
