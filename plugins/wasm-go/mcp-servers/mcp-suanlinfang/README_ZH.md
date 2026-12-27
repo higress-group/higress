@@ -12,7 +12,7 @@
 | transcribe_audio | 语音识别（STT）单笔：公网音频 URL 转文字（≤3 分钟 / ≤20MB），支持热词纠错专有名词 |
 | synthesize_speech | 语音合成（TTS）单笔：≤1000 汉字，返回现签音频下载链接 |
 | submit_speech_task / get_speech_task | 长文本语音合成异步任务（≤20 万字符）+ 轮询查询 |
-| list_tts_voices | 列出全部可用音色（21 个） |
+| list_tts_voices | 列出全部可用音色（63 个） |
 
 官网：[https://suanlinfang.cn](https://suanlinfang.cn)
 
