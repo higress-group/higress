@@ -184,6 +184,26 @@ func RunClaudeOnHttpRequestHeadersTests(t *testing.T) {
 
 func RunClaudeOnHttpRequestBodyTests(t *testing.T) {
 	test.RunTest(t, func(t *testing.T) {
+		t.Run("Claude accepts a single stop string", func(t *testing.T) {
+			host, status := test.NewTestHost(claudeStandardConfig)
+			defer host.Reset()
+			require.Equal(t, types.OnPluginStartStatusOK, status)
+			host.CallOnHttpRequestHeaders([][2]string{
+				{":authority", "api.anthropic.com"},
+				{":path", "/v1/chat/completions"},
+				{":method", "POST"},
+				{"Content-Type", "application/json"},
+			})
+			body := `{"model":"claude-sonnet-4-5","max_tokens":32,"messages":[{"role":"user","content":"hello"}],"stop":"END"}`
+			host.CallOnHttpRequestBody([]byte(body))
+			require.Nil(t, host.GetLocalResponse())
+			var request struct {
+				StopSequences []string `json:"stop_sequences"`
+			}
+			require.NoError(t, json.Unmarshal(host.GetRequestBody(), &request))
+			require.Equal(t, []string{"END"}, request.StopSequences)
+		})
+
 		t.Run("claude standard mode does not inject defaults", func(t *testing.T) {
 			host, status := test.NewTestHost(claudeStandardConfig)
 			defer host.Reset()

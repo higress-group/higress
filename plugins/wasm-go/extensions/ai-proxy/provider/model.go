@@ -40,6 +40,21 @@ type thinkingParam struct {
 	BudgetToken int    `json:"budget_token,omitempty"`
 }
 
+// OpenAI chat requests accept either a single stop sequence or a list.
+type stopSequences []string
+
+func (s *stopSequences) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var sequence string
+		if err := json.Unmarshal(data, &sequence); err != nil {
+			return err
+		}
+		*s = stopSequences{sequence}
+		return nil
+	}
+	return json.Unmarshal(data, (*[]string)(s))
+}
+
 type chatCompletionRequest struct {
 	NonOpenAIStyleOptions
 	Messages             []chatMessage          `json:"messages"`
@@ -64,7 +79,7 @@ type chatCompletionRequest struct {
 	ResponseFormat       map[string]interface{} `json:"response_format,omitempty"`
 	Seed                 int                    `json:"seed,omitempty"`
 	ServiceTier          string                 `json:"service_tier,omitempty"`
-	Stop                 []string               `json:"stop,omitempty"`
+	Stop                 stopSequences          `json:"stop,omitempty"`
 	Stream               bool                   `json:"stream,omitempty"`
 	StreamOptions        *streamOptions         `json:"stream_options,omitempty"`
 	PromptCacheRetention string                 `json:"prompt_cache_retention,omitempty"`
