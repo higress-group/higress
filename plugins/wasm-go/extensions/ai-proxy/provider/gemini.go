@@ -854,10 +854,10 @@ func (g *geminiProvider) buildEmbeddingsResponse(ctx wrapper.HttpContext, gemini
 			TotalTokens: 0,
 		},
 	}
-	for _, item := range geminiResp.Embeddings {
+	for i, item := range geminiResp.Embeddings {
 		response.Data = append(response.Data, embedding{
 			Object:    `embedding`,
-			Index:     0,
+			Index:     i,
 			Embedding: item.Values,
 		})
 	}
