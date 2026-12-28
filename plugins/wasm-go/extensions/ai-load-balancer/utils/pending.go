@@ -31,15 +31,18 @@ const (
 
 	// PendingSelectionTTLSeconds bounds how long a recorded choice waits for its
 	// callback or release. After an error reply the release waits for the end of
-	// the stream, so this must outlive the longest stream. The key is normally
-	// deleted as soon as the reply arrives.
+	// the stream, so this must exceed the longest observable stream plus the time
+	// the release takes to reach Redis. The key is normally deleted as soon as the
+	// reply arrives.
 	PendingSelectionTTLSeconds = 86400
-	// CancelledSelectionTTLSeconds bounds how long a cancellation waits for the
-	// selection script. The Redis call timeout does not limit when Redis runs a
-	// command that is already queued, so this is far longer. A script that runs
-	// even later leaves its increment behind. A longer TTL would keep more keys:
-	// each selection that Redis never runs leaves one for this long.
-	CancelledSelectionTTLSeconds = 300
+	// CancelledSelectionTTLSeconds bounds the time from the end of the stream to
+	// the moment Redis runs a selection script that is still queued. After a call
+	// timeout the release uses a new connection, so Redis may run it before the
+	// script if the bytes of the old connection are delayed on their way. No limit
+	// for that delay is known. A script that runs even later leaves its increment
+	// behind. A longer TTL would keep more keys: each selection that Redis never
+	// runs leaves one for this long.
+	CancelledSelectionTTLSeconds = 3600
 
 	// ReleasePendingSelectionLua decrements the host recorded under the pending
 	// key KEYS[2] in the counter hash KEYS[1] and deletes the key. A counter that
@@ -71,7 +74,9 @@ type pendingSelectionClient interface {
 // ARGV[2], followed by params. callback does not run for a selection that was
 // already released: any decrement it made would be a second one.
 //
-// If a host is named in the reply, callback owns the increment. On an error, a
+// If a host is named in the reply, callback owns the increment, and nothing is
+// released later. This includes a truncated reply that names only the host:
+// callback compensates it, so a release would be a second decrement. On an error, a
 // timeout or a reply without a host, the script may have run or may still run,
 // and callback cannot know the host. The selection then stays pending and
 // HandleHttpStreamDone releases it. It is not released from the callback: after

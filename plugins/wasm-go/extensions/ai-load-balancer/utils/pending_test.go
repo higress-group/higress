@@ -123,6 +123,45 @@ func TestReleaseBeforeSelectionCancelsIt(t *testing.T) {
 	require.Equal(t, keys, redis.PendingKeys())
 }
 
+// After a call timeout the release travels on a new connection, and the script
+// may still be on its way on the old one.
+func TestCancellationOutlivesADelayedSelection(t *testing.T) {
+	redis := newRedis(t)
+	redis.Use(redistest.Legs["timeout before eval runs"])
+	ctx := redistest.NewContext()
+	evalSelection(t, ctx, redis, "host-a:80")
+	require.True(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
+	redis.Server.FastForward(20 * time.Minute)
+	redis.AfterStreamDone()
+	require.Equal(t, otherLoad, redis.Sum(counterKey))
+	require.Empty(t, redis.PendingKeys())
+}
+
+// A callback that got a host owns the increment, even if the reply is too short
+// to use. It compensates once, and the end of the stream must not do it again.
+func TestNoReleaseAfterTheCallbackCompensated(t *testing.T) {
+	for name, reply := range map[string]resp.Value{
+		"string":          resp.StringValue("host-a:80"),
+		"truncated array": resp.ArrayValue([]resp.Value{resp.StringValue("host-a:80")}),
+		"full array":      resp.ArrayValue([]resp.Value{resp.StringValue("host-a:80"), resp.IntegerValue(4)}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			redis := newRedis(t)
+			redis.Use(func(_ *redistest.Client, run func() resp.Value, callback wrapper.RedisResponseCallback) func() {
+				run()
+				callback(reply)
+				return nil
+			})
+			ctx := redistest.NewContext()
+			require.NoError(t, utils.EvalSelection(ctx, redis, selectLua, counterKey, []interface{}{counterKey, "host-a:80"}, nil,
+				func(resp.Value) { require.NoError(t, utils.CompensateCounter(redis, counterKey, "host-a:80")) }))
+			require.False(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
+			require.Equal(t, otherLoad, redis.Sum(counterKey))
+			require.Empty(t, redis.PendingKeys())
+		})
+	}
+}
+
 // A host may have any name, including the cancellation value.
 func TestHostNamedLikeACancellationIsReleased(t *testing.T) {
 	redis := newRedis(t)
