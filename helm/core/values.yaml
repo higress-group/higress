@@ -482,7 +482,11 @@ gateway:
   httpsPort: 443
   hostNetwork: false
 
-  # -- Labels to apply to all resources
+  # -- Labels for all gateway resources. Use a unique string for `higress` per gateway.
+  # A missing, empty or null `higress` defaults to `<namespace>-<gateway name>`.
+  # **Breaking change** — Older releases can omit this selector for empty strings,
+  # YAML null, or unquoted 0 or false. If missing, recreate the gateway workload in a
+  # maintenance window. See the [migration guide](../core/README.md#upgrading-the-gateway).
   labels: {}
 
   # -- Annotations to apply to all resources
@@ -494,7 +498,7 @@ gateway:
     prometheus.io/path: "/stats/prometheus"
     sidecar.istio.io/inject: "false"
 
-  # -- Labels to apply to the pod
+  # -- Extra Pod labels. The chart reserves `higress` for `gateway.labels.higress`.
   podLabels: {}
 
   # -- Define the security context for the pod.
