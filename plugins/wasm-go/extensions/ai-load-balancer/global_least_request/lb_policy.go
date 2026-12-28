@@ -222,7 +222,7 @@ func (lb GlobalLeastRequestLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpC
 	args := []interface{}{pendingKey, utils.PendingSelectionTTLSeconds}
 	utils.MarkSelectionPending(ctx, pendingKey)
 	err = lb.redisClient.Eval(RedisLua, len(keys), keys, args, func(response resp.Value) {
-		if !utils.FinishPendingSelection(ctx, lb.redisClient, counterKey, response) {
+		if !utils.FinishPendingSelection(ctx, lb.redisClient, response) {
 			return
 		}
 		if err := response.Error(); err != nil {

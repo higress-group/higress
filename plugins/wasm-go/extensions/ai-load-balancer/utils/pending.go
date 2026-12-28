@@ -83,14 +83,17 @@ func ClearPendingSelection(ctx wrapper.HttpContext) {
 //
 // On a reply, the callback owns the increment from then on, so the pending key
 // is deleted. On an error or a timeout, the script may have run or may still
-// run, and the callback cannot know the host, so the selection is released.
-func FinishPendingSelection(ctx wrapper.HttpContext, client pendingSelectionClient, counterKey string, response resp.Value) bool {
+// run, and the callback cannot know the host. The selection then stays pending
+// and HandleHttpStreamDone releases it. It is not released here: after a call
+// timeout Envoy closes the Redis connection, and a command sent from this
+// callback would fail together with that connection.
+func FinishPendingSelection(ctx wrapper.HttpContext, client pendingSelectionClient, response resp.Value) bool {
 	pendingKey, _ := ctx.GetContext(pendingSelectionContextKey).(string)
 	if pendingKey == "" {
 		return false
 	}
 	if response.Error() != nil {
-		return ReleasePendingSelection(ctx, client, counterKey)
+		return true
 	}
 	ClearPendingSelection(ctx)
 	if err := client.Del(pendingKey, nil); err != nil {
@@ -100,8 +103,8 @@ func FinishPendingSelection(ctx wrapper.HttpContext, client pendingSelectionClie
 }
 
 // ReleasePendingSelection is called from HandleHttpStreamDone. If the selection
-// callback has not run, it releases the increment the selection script made or
-// will make, and reports true.
+// callback has not run, or got an error, it releases the increment the selection
+// script made or will make, and reports true.
 func ReleasePendingSelection(ctx wrapper.HttpContext, client pendingSelectionClient, counterKey string) bool {
 	pendingKey, _ := ctx.GetContext(pendingSelectionContextKey).(string)
 	if pendingKey == "" {

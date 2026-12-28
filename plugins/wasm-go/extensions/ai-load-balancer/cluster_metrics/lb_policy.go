@@ -503,7 +503,7 @@ func (lb ClusterEndpointLoadBalancer) selectGlobalAdaptiveScore(ctx wrapper.Http
 	args := []interface{}{pendingKey, utils.PendingSelectionTTLSeconds}
 	utils.MarkSelectionPending(ctx, pendingKey)
 	err = lb.redisClient.Eval(GlobalInflightLua, len(keys), keys, args, func(response resp.Value) {
-		if !utils.FinishPendingSelection(ctx, lb.redisClient, globalInflightKey, response) {
+		if !utils.FinishPendingSelection(ctx, lb.redisClient, response) {
 			return
 		}
 		if err := response.Error(); err != nil {

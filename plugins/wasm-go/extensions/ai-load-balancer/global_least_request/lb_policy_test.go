@@ -150,7 +150,7 @@ func TestStreamDoneReleasesPendingSelection(t *testing.T) {
 				case "normal":
 					// What the Eval callback does on success.
 					selected := selectOnRedis(t, redis, pendingKey)
-					utils.FinishPendingSelection(ctx, redis, counterKey, resp.StringValue(selected))
+					utils.FinishPendingSelection(ctx, redis, resp.StringValue(selected))
 					ctx.SetContext("host_selected", selected)
 					lb.HandleHttpStreamDone(ctx)
 				case "abort during eval":

@@ -257,7 +257,7 @@ func (lb PrefixCacheLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpContext,
 	args := append([]interface{}{pendingKey, utils.PendingSelectionTTLSeconds}, params...)
 	utils.MarkSelectionPending(ctx, pendingKey)
 	err = lb.redisClient.Eval(RedisLua, len(keys), keys, args, func(response resp.Value) {
-		if !utils.FinishPendingSelection(ctx, lb.redisClient, counterKey, response) {
+		if !utils.FinishPendingSelection(ctx, lb.redisClient, response) {
 			return
 		}
 		defer proxywasm.ResumeHttpRequest()

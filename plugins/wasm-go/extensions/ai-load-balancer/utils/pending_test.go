@@ -34,7 +34,7 @@ func choose(redis *redistest.Client, pendingKey string) {
 func TestStreamDoneAfterHandOverReleasesNothing(t *testing.T) {
 	redis, ctx, pendingKey := newPending(t)
 	choose(redis, pendingKey)
-	require.True(t, utils.FinishPendingSelection(ctx, redis, counterKey, resp.StringValue("host-a:80")))
+	require.True(t, utils.FinishPendingSelection(ctx, redis, resp.StringValue("host-a:80")))
 	require.False(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
 	require.Equal(t, otherLoad+1, redis.Sum(counterKey), "the callback owns the increment")
 	require.Empty(t, redis.PendingKeys())
@@ -49,18 +49,23 @@ func TestCallbackAfterReleaseMustNotContinue(t *testing.T) {
 			redis, ctx, pendingKey := newPending(t)
 			choose(redis, pendingKey)
 			require.True(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
-			require.False(t, utils.FinishPendingSelection(ctx, redis, counterKey, reply))
+			require.False(t, utils.FinishPendingSelection(ctx, redis, reply))
 			require.Equal(t, otherLoad, redis.Sum(counterKey))
 		})
 	}
 }
 
-func TestErrorReplyReleasesOnce(t *testing.T) {
+// After a call timeout Envoy closes the Redis connection. A release sent from
+// the callback would use that connection and be lost, so it waits for the end of
+// the stream.
+func TestErrorReplyReleasesAtStreamDone(t *testing.T) {
 	redis, ctx, pendingKey := newPending(t)
 	choose(redis, pendingKey)
-	require.True(t, utils.FinishPendingSelection(ctx, redis, counterKey, resp.ErrorValue(errors.New("timeout"))))
-	require.False(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
+	require.True(t, utils.FinishPendingSelection(ctx, redis, resp.ErrorValue(errors.New("timeout"))))
+	require.Equal(t, otherLoad+1, redis.Sum(counterKey), "the callback must not send the release")
+	require.True(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
 	require.Equal(t, otherLoad, redis.Sum(counterKey))
+	require.False(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
 }
 
 func TestReleaseBeforeSelectionCancelsIt(t *testing.T) {
