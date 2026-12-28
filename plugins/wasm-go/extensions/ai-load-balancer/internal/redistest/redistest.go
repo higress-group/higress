@@ -5,11 +5,13 @@ package redistest
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/higress-group/wasm-go/pkg/log"
@@ -26,6 +28,58 @@ type Client struct {
 	Server *miniredis.Miniredis
 	conn   net.Conn
 	reader *resp.Reader
+	leg    Leg
+	late   func()
+}
+
+// Leg decides when Redis runs a selection script and what its callback gets.
+// It returns what still happens after the stream has ended, or nil.
+type Leg func(c *Client, run func() resp.Value, callback wrapper.RedisResponseCallback) (late func())
+
+var errTimeout = resp.ErrorValue(errors.New("timeout"))
+
+// Legs are the orders of events a selection must survive.
+var Legs = map[string]Leg{
+	"normal": func(_ *Client, run func() resp.Value, callback wrapper.RedisResponseCallback) func() {
+		callback(run())
+		return nil
+	},
+	"abort, late reply": func(_ *Client, run func() resp.Value, callback wrapper.RedisResponseCallback) func() {
+		reply := run()
+		return func() { callback(reply) }
+	},
+	"abort before eval runs": func(_ *Client, run func() resp.Value, callback wrapper.RedisResponseCallback) func() {
+		return func() { callback(run()) }
+	},
+	"timeout after eval ran, long stream": func(c *Client, run func() resp.Value, callback wrapper.RedisResponseCallback) func() {
+		run()
+		callback(errTimeout)
+		c.Server.FastForward(LongStream)
+		return nil
+	},
+	"timeout before eval runs": func(_ *Client, run func() resp.Value, callback wrapper.RedisResponseCallback) func() {
+		callback(errTimeout)
+		return func() { run() }
+	},
+	"reply without a host": func(_ *Client, run func() resp.Value, callback wrapper.RedisResponseCallback) func() {
+		run()
+		callback(resp.ArrayValue(nil))
+		return nil
+	},
+}
+
+// LongStream is longer than any Redis timeout.
+const LongStream = 2 * time.Hour
+
+// Use makes the following selection scripts follow leg.
+func (c *Client) Use(leg Leg) { c.leg = leg }
+
+// AfterStreamDone runs what the leg left for after the end of the stream.
+func (c *Client) AfterStreamDone() {
+	if late := c.late; late != nil {
+		c.late = nil
+		late()
+	}
 }
 
 func New(t testing.TB) *Client {
@@ -80,7 +134,18 @@ func (c *Client) Ready() bool { return true }
 
 func (c *Client) Eval(script string, numkeys int, keys, args []interface{}, callback wrapper.RedisResponseCallback) error {
 	params := append([]interface{}{"EVAL", script, numkeys}, keys...)
-	return c.call(callback, append(params, args...)...)
+	params = append(params, args...)
+	if callback == nil || c.leg == nil {
+		return c.call(callback, params...)
+	}
+	run := func() (reply resp.Value) {
+		if err := c.call(func(v resp.Value) { reply = v }, params...); err != nil {
+			c.t.Fatalf("EVAL: %v", err)
+		}
+		return reply
+	}
+	c.late = c.leg(c, run, callback)
+	return nil
 }
 
 func (c *Client) Del(key string, callback wrapper.RedisResponseCallback) error {

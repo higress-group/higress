@@ -253,13 +253,7 @@ func (lb PrefixCacheLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpContext,
 	for _, v := range healthyHosts {
 		keys = append(keys, v)
 	}
-	pendingKey := utils.NewPendingSelectionKey(counterKey)
-	args := append([]interface{}{pendingKey, utils.PendingSelectionTTLSeconds}, params...)
-	utils.MarkSelectionPending(ctx, pendingKey)
-	err = lb.redisClient.Eval(RedisLua, len(keys), keys, args, func(response resp.Value) {
-		if !utils.FinishPendingSelection(ctx, lb.redisClient, response) {
-			return
-		}
+	err = utils.EvalSelection(ctx, lb.redisClient, RedisLua, counterKey, keys, params, func(response resp.Value) {
 		defer proxywasm.ResumeHttpRequest()
 		if err := response.Error(); err != nil {
 			ctx.SetContext("error", true)
@@ -280,7 +274,6 @@ func (lb PrefixCacheLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpContext,
 		ctx.SetContext("host_selected", hostSelected)
 	})
 	if err != nil {
-		utils.ClearPendingSelection(ctx)
 		ctx.SetContext("error", true)
 		return types.ActionContinue
 	}

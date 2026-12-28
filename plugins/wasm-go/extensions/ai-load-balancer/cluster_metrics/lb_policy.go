@@ -499,13 +499,7 @@ func (lb ClusterEndpointLoadBalancer) selectGlobalAdaptiveScore(ctx wrapper.Http
 	globalInflightKey := lb.globalInflightKey(routeName)
 	ctx.SetContext("global_inflight_key", globalInflightKey)
 	keys := lb.buildGlobalInflightLuaKeys(nowUnixMs, routeName)
-	pendingKey := utils.NewPendingSelectionKey(globalInflightKey)
-	args := []interface{}{pendingKey, utils.PendingSelectionTTLSeconds}
-	utils.MarkSelectionPending(ctx, pendingKey)
-	err = lb.redisClient.Eval(GlobalInflightLua, len(keys), keys, args, func(response resp.Value) {
-		if !utils.FinishPendingSelection(ctx, lb.redisClient, response) {
-			return
-		}
+	err = utils.EvalSelection(ctx, lb.redisClient, GlobalInflightLua, globalInflightKey, keys, nil, func(response resp.Value) {
 		if err := response.Error(); err != nil {
 			log.Errorf("adaptive score global inflight eval failed, fallback to local adaptive score: %+v", err)
 			candidate := lb.selectLocalAdaptiveScore(ctx)
@@ -532,7 +526,6 @@ func (lb ClusterEndpointLoadBalancer) selectGlobalAdaptiveScore(ctx wrapper.Http
 		proxywasm.ResumeHttpRequest()
 	})
 	if err != nil {
-		utils.ClearPendingSelection(ctx)
 		log.Errorf("adaptive score global inflight eval dispatch failed, fallback to local adaptive score: %+v", err)
 		candidate := lb.selectLocalAdaptiveScore(ctx)
 		log.Debugf("adaptive score fallback selected service: %s", candidate)

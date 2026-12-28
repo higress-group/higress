@@ -218,13 +218,7 @@ func (lb GlobalLeastRequestLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpC
 	}
 
 	counterKey := fmt.Sprintf(RedisKeyFormat, routeName, clusterName)
-	pendingKey := utils.NewPendingSelectionKey(counterKey)
-	args := []interface{}{pendingKey, utils.PendingSelectionTTLSeconds}
-	utils.MarkSelectionPending(ctx, pendingKey)
-	err = lb.redisClient.Eval(RedisLua, len(keys), keys, args, func(response resp.Value) {
-		if !utils.FinishPendingSelection(ctx, lb.redisClient, response) {
-			return
-		}
+	err = utils.EvalSelection(ctx, lb.redisClient, RedisLua, counterKey, keys, nil, func(response resp.Value) {
 		if err := response.Error(); err != nil {
 			log.Errorf("HGetAll failed: %+v", err)
 			ctx.SetContext("error", true)
@@ -237,8 +231,11 @@ func (lb GlobalLeastRequestLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpC
 			log.Errorf("redis eval lua result format error, expect at least [host, count], got: %+v", valArray)
 			// The script has already incremented the host it returns as the first
 			// element, and the request is abandoned here, so put that increment back.
-			if compErr := utils.CompensateCounter(lb.redisClient, hsetKey, compensationHostFromReply(valArray)); compErr != nil {
-				log.Errorf("cannot compensate the request counter after a malformed eval reply: %v", compErr)
+			// If the reply names no host, HandleHttpStreamDone releases the selection.
+			if host := compensationHostFromReply(valArray); host != "" {
+				if compErr := utils.CompensateCounter(lb.redisClient, hsetKey, host); compErr != nil {
+					log.Errorf("cannot compensate the request counter after a malformed eval reply: %v", compErr)
+				}
 			}
 			ctx.SetContext("error", true)
 			proxywasm.ResumeHttpRequest()
@@ -288,7 +285,6 @@ func (lb GlobalLeastRequestLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpC
 		proxywasm.ResumeHttpRequest()
 	})
 	if err != nil {
-		utils.ClearPendingSelection(ctx)
 		ctx.SetContext("error", true)
 		log.Errorf("redis eval failed, fallback to default lb policy, error informations: %+v", err)
 		return types.ActionContinue

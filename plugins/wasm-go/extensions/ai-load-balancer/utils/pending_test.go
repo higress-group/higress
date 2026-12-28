@@ -7,6 +7,7 @@ import (
 
 	"github.com/alibaba/higress/plugins/wasm-go/extensions/ai-load-balancer/internal/redistest"
 	"github.com/alibaba/higress/plugins/wasm-go/extensions/ai-load-balancer/utils"
+	"github.com/higress-group/wasm-go/pkg/wrapper"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/resp"
 )
@@ -14,86 +15,122 @@ import (
 const (
 	counterKey = "counters"
 	otherLoad  = 3 // requests of other streams on the same host
+
+	// selectLua keeps to the contract of a selection script and picks KEYS[2].
+	selectLua = `if redis.call("GET", ARGV[1]) == "cancelled" then
+    redis.call("DEL", ARGV[1])
+    return ""
+end
+redis.call("HINCRBY", KEYS[1], KEYS[2], 1)
+redis.call("SET", ARGV[1], "selected:" .. KEYS[2], "EX", ARGV[2])
+return KEYS[2]`
 )
 
-func newPending(t *testing.T) (*redistest.Client, *redistest.Context, string) {
+func newRedis(t *testing.T) *redistest.Client {
 	redis := redistest.New(t)
 	redis.Server.HSet(counterKey, "host-a:80", "3")
-	ctx := redistest.NewContext()
-	pendingKey := utils.NewPendingSelectionKey(counterKey)
-	utils.MarkSelectionPending(ctx, pendingKey)
-	return redis, ctx, pendingKey
+	return redis
 }
 
-// choose does what a selection script does after its increment.
-func choose(redis *redistest.Client, pendingKey string) {
-	redis.Server.HIncrBy(counterKey, "host-a:80", 1)
-	redis.Server.Set(pendingKey, "selected:host-a:80")
+// evalSelection selects host and returns the replies its callback got.
+func evalSelection(t *testing.T, ctx wrapper.HttpContext, redis *redistest.Client, host string) *[]resp.Value {
+	t.Helper()
+	var replies []resp.Value
+	require.NoError(t, utils.EvalSelection(ctx, redis, selectLua, counterKey, []interface{}{counterKey, host}, nil,
+		func(reply resp.Value) { replies = append(replies, reply) }))
+	return &replies
 }
 
-func TestStreamDoneAfterHandOverReleasesNothing(t *testing.T) {
-	redis, ctx, pendingKey := newPending(t)
-	choose(redis, pendingKey)
-	require.True(t, utils.FinishPendingSelection(ctx, redis, resp.StringValue("host-a:80")))
-	require.False(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
-	require.Equal(t, otherLoad+1, redis.Sum(counterKey), "the callback owns the increment")
-	require.Empty(t, redis.PendingKeys())
-}
-
-func TestCallbackAfterReleaseMustNotContinue(t *testing.T) {
-	for name, reply := range map[string]resp.Value{
-		"reply": resp.StringValue("host-a:80"),
-		"error": resp.ErrorValue(errors.New("timeout")),
-	} {
+func TestEvalSelection(t *testing.T) {
+	cases := map[string]struct {
+		callbacks int
+		// owned is true if the callback has to decrement the counter itself.
+		owned bool
+	}{
+		"normal":                              {callbacks: 1, owned: true},
+		"abort, late reply":                   {},
+		"abort before eval runs":              {},
+		"timeout after eval ran, long stream": {callbacks: 1},
+		"timeout before eval runs":            {callbacks: 1},
+		"reply without a host":                {callbacks: 1},
+	}
+	require.Len(t, cases, len(redistest.Legs))
+	for name, leg := range redistest.Legs {
 		t.Run(name, func(t *testing.T) {
-			redis, ctx, pendingKey := newPending(t)
-			choose(redis, pendingKey)
-			require.True(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
-			require.False(t, utils.FinishPendingSelection(ctx, redis, reply))
-			require.Equal(t, otherLoad, redis.Sum(counterKey))
+			want, ok := cases[name]
+			require.True(t, ok)
+			redis := newRedis(t)
+			redis.Use(leg)
+			ctx := redistest.NewContext()
+			replies := evalSelection(t, ctx, redis, "host-a:80")
+
+			require.Equal(t, !want.owned, utils.ReleasePendingSelection(ctx, redis, counterKey))
+			require.False(t, utils.ReleasePendingSelection(ctx, redis, counterKey), "only one release")
+			redis.AfterStreamDone()
+
+			require.Len(t, *replies, want.callbacks, "no callback after a release")
+			load := otherLoad
+			if want.owned {
+				load++
+			}
+			require.Equal(t, load, redis.Sum(counterKey))
+			require.Empty(t, redis.PendingKeys())
 		})
 	}
 }
 
 // After a call timeout Envoy closes the Redis connection. A release sent from
-// the callback would use that connection and be lost, so it waits for the end of
-// the stream.
-func TestErrorReplyReleasesAtStreamDone(t *testing.T) {
-	redis, ctx, pendingKey := newPending(t)
-	choose(redis, pendingKey)
-	require.True(t, utils.FinishPendingSelection(ctx, redis, resp.ErrorValue(errors.New("timeout"))))
-	require.Equal(t, otherLoad+1, redis.Sum(counterKey), "the callback must not send the release")
-	require.True(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
-	require.Equal(t, otherLoad, redis.Sum(counterKey))
+// the callback would fail with that connection, so it waits for the stream end.
+func TestErrorCallbackSendsNoRelease(t *testing.T) {
+	redis := newRedis(t)
+	redis.Use(redistest.Legs["timeout after eval ran, long stream"])
+	evalSelection(t, redistest.NewContext(), redis, "host-a:80")
+	require.Equal(t, otherLoad+1, redis.Sum(counterKey))
+	require.Len(t, redis.PendingKeys(), 1)
+}
+
+type failingRedis struct{ *redistest.Client }
+
+func (failingRedis) Eval(string, int, []interface{}, []interface{}, wrapper.RedisResponseCallback) error {
+	return errors.New("bad argument")
+}
+
+func TestFailedDispatchLeavesNothingToRelease(t *testing.T) {
+	redis := newRedis(t)
+	ctx := redistest.NewContext()
+	require.Error(t, utils.EvalSelection(ctx, failingRedis{redis}, selectLua, counterKey, nil, nil, nil))
 	require.False(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
+	require.Equal(t, otherLoad, redis.Sum(counterKey))
 }
 
 func TestReleaseBeforeSelectionCancelsIt(t *testing.T) {
-	redis, ctx, pendingKey := newPending(t)
+	redis := newRedis(t)
+	redis.Use(redistest.Legs["abort before eval runs"])
+	ctx := redistest.NewContext()
+	evalSelection(t, ctx, redis, "host-a:80")
 	require.True(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
-	require.Equal(t, otherLoad, redis.Sum(counterKey))
-	value, err := redis.Server.Get(pendingKey)
+	keys := redis.PendingKeys()
+	require.Len(t, keys, 1)
+	value, err := redis.Server.Get(keys[0])
 	require.NoError(t, err)
 	require.Equal(t, "cancelled", value)
-	require.Equal(t, utils.CancelledSelectionTTLSeconds*time.Second, redis.Server.TTL(pendingKey))
+	require.Equal(t, utils.CancelledSelectionTTLSeconds*time.Second, redis.Server.TTL(keys[0]))
+
+	// The release script must not read a cancellation as a host.
+	require.NoError(t, redis.Eval(utils.ReleasePendingSelectionLua, 2,
+		[]interface{}{counterKey, keys[0]}, []interface{}{utils.CancelledSelectionTTLSeconds}, nil))
+	require.Equal(t, otherLoad, redis.Sum(counterKey))
+	require.Equal(t, keys, redis.PendingKeys())
 }
 
 // A host may have any name, including the cancellation value.
 func TestHostNamedLikeACancellationIsReleased(t *testing.T) {
-	redis, ctx, pendingKey := newPending(t)
-	redis.Server.HIncrBy(counterKey, "cancelled", 1)
-	redis.Server.Set(pendingKey, "selected:cancelled")
+	redis := newRedis(t)
+	redis.Use(redistest.Legs["abort, late reply"])
+	ctx := redistest.NewContext()
+	evalSelection(t, ctx, redis, "cancelled")
+	require.Equal(t, otherLoad+1, redis.Sum(counterKey))
 	require.True(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
 	require.Equal(t, otherLoad, redis.Sum(counterKey))
 	require.Empty(t, redis.PendingKeys())
-}
-
-// The release script must not read a cancellation as a host.
-func TestSecondReleaseLeavesTheCancellation(t *testing.T) {
-	redis, ctx, pendingKey := newPending(t)
-	require.True(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
-	utils.MarkSelectionPending(ctx, pendingKey)
-	require.True(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
-	require.Equal(t, otherLoad, redis.Sum(counterKey))
-	require.Equal(t, []string{pendingKey}, redis.PendingKeys())
 }

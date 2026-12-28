@@ -30,8 +30,10 @@ const (
 	pendingSelectionContextKey = "pending_selection_key"
 
 	// PendingSelectionTTLSeconds bounds how long a recorded choice waits for its
-	// callback or release. Both normally follow within the Redis call timeout.
-	PendingSelectionTTLSeconds = 600
+	// callback or release. After an error reply the release waits for the end of
+	// the stream, so this must outlive the longest stream. The key is normally
+	// deleted as soon as the reply arrives.
+	PendingSelectionTTLSeconds = 86400
 	// CancelledSelectionTTLSeconds bounds how long a cancellation waits for the
 	// selection script. The Redis call timeout does not limit when Redis runs a
 	// command that is already queued, so this is far longer. A script that runs
@@ -61,56 +63,66 @@ type pendingSelectionClient interface {
 	Del(key string, callback wrapper.RedisResponseCallback) error
 }
 
-// NewPendingSelectionKey returns a per-request pending key for the counter hash counterKey.
-func NewPendingSelectionKey(counterKey string) string {
-	return fmt.Sprintf("%s:pending:%s", counterKey, uuid.NewString())
-}
-
-// MarkSelectionPending is called before the selection Eval for pendingKey is dispatched.
-func MarkSelectionPending(ctx wrapper.HttpContext, pendingKey string) {
-	ctx.SetContext(pendingSelectionContextKey, pendingKey)
-}
-
-// ClearPendingSelection is called when the selection Eval could not be
-// dispatched, so there is nothing to release.
-func ClearPendingSelection(ctx wrapper.HttpContext) {
-	ctx.SetContext(pendingSelectionContextKey, "")
-}
-
-// FinishPendingSelection is called first in the selection callback. It reports
-// false if the selection was already released. The callback must then return at
-// once: any decrement it made would be a second one.
+// EvalSelection dispatches a selection script that increments a field of the
+// hash counterKey. The script gets the pending key and its TTL as ARGV[1] and
+// ARGV[2], followed by params. callback does not run for a selection that was
+// already released: any decrement it made would be a second one.
 //
-// On a reply, the callback owns the increment from then on, so the pending key
-// is deleted. On an error or a timeout, the script may have run or may still
-// run, and the callback cannot know the host. The selection then stays pending
-// and HandleHttpStreamDone releases it. It is not released here: after a call
-// timeout Envoy closes the Redis connection, and a command sent from this
-// callback would fail together with that connection.
-func FinishPendingSelection(ctx wrapper.HttpContext, client pendingSelectionClient, response resp.Value) bool {
-	pendingKey, _ := ctx.GetContext(pendingSelectionContextKey).(string)
-	if pendingKey == "" {
-		return false
+// If a host is named in the reply, callback owns the increment. On an error, a
+// timeout or a reply without a host, the script may have run or may still run,
+// and callback cannot know the host. The selection then stays pending and
+// HandleHttpStreamDone releases it. It is not released from the callback: after
+// a call timeout Envoy closes the Redis connection, and a command sent at that
+// moment would fail together with that connection.
+func EvalSelection(ctx wrapper.HttpContext, client pendingSelectionClient, script, counterKey string, keys, params []interface{}, callback wrapper.RedisResponseCallback) error {
+	pendingKey := fmt.Sprintf("%s:pending:%s", counterKey, uuid.NewString())
+	args := append([]interface{}{pendingKey, PendingSelectionTTLSeconds}, params...)
+	ctx.SetContext(pendingSelectionContextKey, pendingKey)
+	err := client.Eval(script, len(keys), keys, args, func(response resp.Value) {
+		if pending, _ := ctx.GetContext(pendingSelectionContextKey).(string); pending == "" {
+			return
+		}
+		if selectedHost(response) != "" {
+			ctx.SetContext(pendingSelectionContextKey, "")
+			if err := client.Del(pendingKey, nil); err != nil {
+				log.Errorf("cannot delete the pending selection key %s: %v", pendingKey, err)
+			}
+		}
+		callback(response)
+	})
+	if err != nil {
+		// Nothing was sent, so there is nothing to release.
+		ctx.SetContext(pendingSelectionContextKey, "")
 	}
+	return err
+}
+
+// selectedHost returns the host named in the reply of a selection script, which
+// is the reply itself or the first element of an array.
+func selectedHost(response resp.Value) string {
 	if response.Error() != nil {
-		return true
+		return ""
 	}
-	ClearPendingSelection(ctx)
-	if err := client.Del(pendingKey, nil); err != nil {
-		log.Errorf("cannot delete the pending selection key %s: %v", pendingKey, err)
+	if response.Type() == resp.Array {
+		values := response.Array()
+		if len(values) == 0 {
+			return ""
+		}
+		return values[0].String()
 	}
-	return true
+	return response.String()
 }
 
 // ReleasePendingSelection is called from HandleHttpStreamDone. If the selection
-// callback has not run, or got an error, it releases the increment the selection
-// script made or will make, and reports true.
+// callback has not run, or got no host, it releases the increment the selection
+// script made or will make, and reports true. This is best effort: a release that
+// does not reach Redis is not repeated.
 func ReleasePendingSelection(ctx wrapper.HttpContext, client pendingSelectionClient, counterKey string) bool {
 	pendingKey, _ := ctx.GetContext(pendingSelectionContextKey).(string)
 	if pendingKey == "" {
 		return false
 	}
-	ClearPendingSelection(ctx)
+	ctx.SetContext(pendingSelectionContextKey, "")
 	keys := []interface{}{counterKey, pendingKey}
 	args := []interface{}{CancelledSelectionTTLSeconds}
 	if err := client.Eval(ReleasePendingSelectionLua, len(keys), keys, args, nil); err != nil {

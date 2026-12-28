@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/higress-group/wasm-go/pkg/test"
@@ -28,6 +29,8 @@ const (
 	legTimeoutAfterEval
 	// The Eval times out before Redis runs it; the stream then ends normally.
 	legTimeoutBeforeEval
+	// Redis runs the Eval, but the reply names no host.
+	legReplyWithoutHost
 )
 
 // TestGlobalInflightReleasedWhenStreamEndsDuringEval runs the plugin's own
@@ -45,6 +48,7 @@ func TestGlobalInflightReleasedWhenStreamEndsDuringEval(t *testing.T) {
 		{"abort before eval runs", legAbortBeforeEval},
 		{"timeout after eval ran", legTimeoutAfterEval},
 		{"timeout before eval runs", legTimeoutBeforeEval},
+		{"reply without a host", legReplyWithoutHost},
 	}
 	for _, tc := range legs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -115,11 +119,17 @@ func runGlobalInflightRequest(t *testing.T, host test.TestHost, redis *redistest
 		host.CompleteHttp()
 		decrements = forwardRedisCalls(t, host, redis, sent)
 		redis.Do(selection.Query)
-	case legTimeoutAfterEval, legTimeoutBeforeEval:
-		if leg == legTimeoutAfterEval {
+	case legTimeoutAfterEval, legTimeoutBeforeEval, legReplyWithoutHost:
+		if leg != legTimeoutBeforeEval {
 			redis.Do(selection.Query)
 		}
-		host.CallOnRedisCall(1, nil)
+		if leg == legReplyWithoutHost {
+			host.CallOnRedisCall(0, []byte("*0\r\n"))
+		} else {
+			host.CallOnRedisCall(1, nil)
+			// The stream outlives every Redis timeout, but not the counter hash.
+			redis.Server.FastForward(20 * time.Minute)
+		}
 		host.CallOnHttpResponseHeaders([][2]string{{":status", "200"}})
 		host.CallOnHttpStreamingResponseBody([]byte("chunk"), true)
 		host.CompleteHttp()
