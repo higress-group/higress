@@ -42,7 +42,8 @@ const (
 	CancelledSelectionTTLSeconds = 300
 
 	// ReleasePendingSelectionLua decrements the host recorded under the pending
-	// key KEYS[2] in the counter hash KEYS[1] and deletes the key. If no host is
+	// key KEYS[2] in the counter hash KEYS[1] and deletes the key. A counter that
+	// expired in the meantime is not created again. If no host is
 	// recorded yet, it cancels the selection for ARGV[1] seconds.
 	ReleasePendingSelectionLua = `local choice = redis.call("GET", KEYS[2])
 if not choice then
@@ -54,7 +55,9 @@ if string.sub(choice, 1, 9) ~= "selected:" then
 end
 local host = string.sub(choice, 10)
 redis.call("DEL", KEYS[2])
-redis.call("HINCRBY", KEYS[1], host, -1)
+if redis.call("HEXISTS", KEYS[1], host) == 1 then
+    redis.call("HINCRBY", KEYS[1], host, -1)
+end
 return host`
 )
 

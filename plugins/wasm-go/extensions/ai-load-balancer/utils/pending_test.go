@@ -134,3 +134,16 @@ func TestHostNamedLikeACancellationIsReleased(t *testing.T) {
 	require.Equal(t, otherLoad, redis.Sum(counterKey))
 	require.Empty(t, redis.PendingKeys())
 }
+
+// The counter may be gone when a long stream ends: the AdaptiveScore hash
+// expires, and global_least_request drops hosts that left the cluster.
+func TestReleaseDoesNotRecreateAnExpiredCounter(t *testing.T) {
+	redis := newRedis(t)
+	redis.Use(redistest.Legs["timeout after eval ran, long stream"])
+	ctx := redistest.NewContext()
+	evalSelection(t, ctx, redis, "host-a:80")
+	redis.Server.Del(counterKey)
+	require.True(t, utils.ReleasePendingSelection(ctx, redis, counterKey))
+	require.False(t, redis.Server.Exists(counterKey))
+	require.Empty(t, redis.PendingKeys())
+}

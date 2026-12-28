@@ -127,7 +127,7 @@ func runGlobalInflightRequest(t *testing.T, host test.TestHost, redis *redistest
 			host.CallOnRedisCall(0, []byte("*0\r\n"))
 		} else {
 			host.CallOnRedisCall(1, nil)
-			// The stream outlives every Redis timeout, but not the counter hash.
+			// The stream outlives every Redis timeout. The counter hash lives longer.
 			redis.Server.FastForward(20 * time.Minute)
 		}
 		host.CallOnHttpResponseHeaders([][2]string{{":status", "200"}})
