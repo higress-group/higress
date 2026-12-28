@@ -32,7 +32,7 @@ illustrative historical gateway tag, not the required or current version.
 
 ```bash
 export HIGRESS_GATEWAY_IMAGE='higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/gateway:v2.1.5'
-export HTTPBIN_IMAGE='mccutchen/go-httpbin:v2.18.0'
+export HTTPBIN_IMAGE='mccutchen/go-httpbin:2.18.0'
 export WASM_PATH='../../../plugins/wasm-go/extensions/PLUGIN_NAME/plugin.wasm'
 export ENVOY_PORT='10000'
 export ENVOY_ADMIN_PORT='9901'
