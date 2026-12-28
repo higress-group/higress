@@ -54,6 +54,8 @@ sequenceDiagram
 
 ## Configuration
 
+> Requires a non-cluster Redis. Redis Cluster is not supported.
+
 | Name                | Type         | required          | default       | description                                 |
 |--------------------|-----------------|------------------|-------------|-------------------------------------|
 | `serviceFQDN`      | string          | required              |             | redis FQDN, e.g.  `redis.dns`    |
@@ -116,6 +118,8 @@ Then subsequent requests with the same prefix will also be routed to pod 1:
 ```
 
 ## Configuration
+
+> Requires a non-cluster Redis. Redis Cluster is not supported.
 
 | Name               | Type            | required              | default     | description                     |
 |--------------------|-----------------|-----------------------|-------------|---------------------------------|
@@ -248,6 +252,8 @@ The meanings of the values ​​for `mode` are as follows:
 `AdaptiveScore` computes its error rate from cumulative success and failure counts over the lifetime of the current plugin instance; it does not currently use a time window or decay.
 
 When `global_inflight_enabled` is enabled, `AdaptiveScore` uses Redis Lua to atomically select the service with the lowest score after applying global in-flight pressure, then increments the selected service counter by 1. The counter is decremented when the request stream completes. If Redis initialization, dispatch, or response handling fails, the plugin falls back to local `AdaptiveScore` without blocking the request.
+
+> Global in-flight tracking requires a non-cluster Redis. Redis Cluster is not supported.
 
 ## Configuration Example
 

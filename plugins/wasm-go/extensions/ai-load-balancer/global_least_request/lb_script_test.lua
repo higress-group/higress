@@ -38,12 +38,15 @@ local redis = {
             return res
         elseif cmd == "SET" then
             redis_data.kv[args[1]] = args[2]
+        elseif cmd == "DEL" then
+            redis_data.kv[args[1]] = nil
         end
     end
 }
 
 -- The actual logic from lb_policy.go
-local function run_lb_logic(KEYS)
+local function run_lb_logic(KEYS, ARGV)
+    ARGV = ARGV or {"pending-default", 600}
     local seed = tonumber(KEYS[1])
     local hset_key = KEYS[2]
     local last_clean_key = KEYS[3]
@@ -51,6 +54,13 @@ local function run_lb_logic(KEYS)
     local current_target = KEYS[5]
     local healthy_count = tonumber(KEYS[6])
     local enable_detail_log = KEYS[7]
+    local pending_key = ARGV[1]
+
+    -- The stream already ended and cancelled this selection.
+    if redis.call("GET", pending_key) == "cancelled" then
+        redis.call("DEL", pending_key)
+        return {}
+    end
 
     math.randomseed(seed)
 
@@ -79,6 +89,7 @@ local function run_lb_logic(KEYS)
     end
 
     redis.call("HINCRBY", hset_key, current_target, 1)
+    redis.call("SET", pending_key, "selected:" .. current_target, "EX", ARGV[2])
     local new_count = redis.call("HGET", hset_key, current_target)
 
     -- Collect host counts for logging
@@ -218,3 +229,17 @@ local function test_no_cleanup()
 end
 
 test_no_cleanup()
+
+-- Test: the script records its choice, and a cancelled selection picks nothing.
+redis_data.hset = {}
+redis_data.kv = {}
+local pending_keys = {1000000, "hset", "clean", 3600, "h1", 1, "0", "h1"}
+run_lb_logic(pending_keys, {"p1", 600})
+assert(redis_data.kv["p1"] == "selected:h1", "the choice must be recorded")
+assert(redis_data.hset["h1"] == "1", "the choice must be counted")
+redis_data.kv["p2"] = "cancelled"
+local cancelled = run_lb_logic(pending_keys, {"p2", 600})
+assert(#cancelled == 0, "a cancelled selection must return nothing")
+assert(redis_data.hset["h1"] == "1", "a cancelled selection must not be counted")
+assert(redis_data.kv["p2"] == nil, "the cancellation must be consumed")
+print("Pending selection tests passed.")

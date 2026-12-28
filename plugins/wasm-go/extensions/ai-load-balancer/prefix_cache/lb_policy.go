@@ -89,9 +89,16 @@ local current_key = ""
 local ttl = KEYS[1]
 local hset_key = KEYS[2]
 local default_target = KEYS[3]
+local pending_key = ARGV[1]
 
--- find longest prefix
-local index = 1
+-- The stream already ended and cancelled this selection.
+if redis.call("GET", pending_key) == "cancelled" then
+    redis.call("DEL", pending_key)
+    return ""
+end
+
+-- find longest prefix, ARGV[3] onwards
+local index = 3
 while index <= #ARGV do
     if current_key == "" then
         current_key = ARGV[index]
@@ -116,7 +123,7 @@ end
 
 -- global least request
 if target == "" then
-	index = 1
+	index = 3
 	target = default_target
 	local current_count = tonumber(redis.call('HGET', hset_key, target)) or 0
 	for i = 4, #KEYS do
@@ -132,6 +139,7 @@ end
 
 -- update request count
 redis.call("HINCRBY", hset_key, target, 1)
+redis.call("SET", pending_key, "selected:" .. target, "EX", ARGV[2])
 
 -- add tree-path
 while index <= #ARGV do
@@ -240,11 +248,18 @@ func (lb PrefixCacheLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpContext,
 	if len(params) == 0 {
 		return types.ActionContinue
 	}
-	keys := []interface{}{lb.redisKeyTTL, fmt.Sprintf(RedisKeyFormat, routeName, clusterName), defaultHost}
+	counterKey := fmt.Sprintf(RedisKeyFormat, routeName, clusterName)
+	keys := []interface{}{lb.redisKeyTTL, counterKey, defaultHost}
 	for _, v := range healthyHosts {
 		keys = append(keys, v)
 	}
-	err = lb.redisClient.Eval(RedisLua, len(keys), keys, params, func(response resp.Value) {
+	pendingKey := utils.NewPendingSelectionKey(counterKey)
+	args := append([]interface{}{pendingKey, utils.PendingSelectionTTLSeconds}, params...)
+	utils.MarkSelectionPending(ctx, pendingKey)
+	err = lb.redisClient.Eval(RedisLua, len(keys), keys, args, func(response resp.Value) {
+		if !utils.FinishPendingSelection(ctx, lb.redisClient, counterKey, response) {
+			return
+		}
 		defer proxywasm.ResumeHttpRequest()
 		if err := response.Error(); err != nil {
 			ctx.SetContext("error", true)
@@ -265,6 +280,7 @@ func (lb PrefixCacheLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpContext,
 		ctx.SetContext("host_selected", hostSelected)
 	})
 	if err != nil {
+		utils.ClearPendingSelection(ctx)
 		ctx.SetContext("error", true)
 		return types.ActionContinue
 	}
@@ -284,10 +300,13 @@ func (lb PrefixCacheLoadBalancer) HandleHttpResponseBody(ctx wrapper.HttpContext
 }
 
 func (lb PrefixCacheLoadBalancer) HandleHttpStreamDone(ctx wrapper.HttpContext) {
+	routeName, _ := ctx.GetContext("routeName").(string)
+	clusterName, _ := ctx.GetContext("clusterName").(string)
+	if utils.ReleasePendingSelection(ctx, lb.redisClient, fmt.Sprintf(RedisKeyFormat, routeName, clusterName)) {
+		return
+	}
 	isErr, _ := ctx.GetContext("error").(bool)
 	if !isErr {
-		routeName, _ := ctx.GetContext("routeName").(string)
-		clusterName, _ := ctx.GetContext("clusterName").(string)
 		host_selected, _ := ctx.GetContext("host_selected").(string)
 		if host_selected == "" {
 			log.Errorf("get host_selected failed")

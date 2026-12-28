@@ -25,6 +25,13 @@ local clean_interval = tonumber(KEYS[4])
 local current_target = KEYS[5]
 local healthy_count = tonumber(KEYS[6])
 local enable_detail_log = KEYS[7]
+local pending_key = ARGV[1]
+
+-- The stream already ended and cancelled this selection.
+if redis.call("GET", pending_key) == "cancelled" then
+    redis.call("DEL", pending_key)
+    return {}
+end
 
 math.randomseed(seed)
 
@@ -53,6 +60,7 @@ for i = 8, 8 + healthy_count - 1 do
 end
 
 redis.call("HINCRBY", hset_key, current_target, 1)
+redis.call("SET", pending_key, "selected:" .. current_target, "EX", ARGV[2])
 local new_count = redis.call("HGET", hset_key, current_target)
 
 -- Collect host counts for logging
@@ -209,7 +217,14 @@ func (lb GlobalLeastRequestLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpC
 		}
 	}
 
-	err = lb.redisClient.Eval(RedisLua, len(keys), keys, []interface{}{}, func(response resp.Value) {
+	counterKey := fmt.Sprintf(RedisKeyFormat, routeName, clusterName)
+	pendingKey := utils.NewPendingSelectionKey(counterKey)
+	args := []interface{}{pendingKey, utils.PendingSelectionTTLSeconds}
+	utils.MarkSelectionPending(ctx, pendingKey)
+	err = lb.redisClient.Eval(RedisLua, len(keys), keys, args, func(response resp.Value) {
+		if !utils.FinishPendingSelection(ctx, lb.redisClient, counterKey, response) {
+			return
+		}
 		if err := response.Error(); err != nil {
 			log.Errorf("HGetAll failed: %+v", err)
 			ctx.SetContext("error", true)
@@ -273,6 +288,7 @@ func (lb GlobalLeastRequestLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpC
 		proxywasm.ResumeHttpRequest()
 	})
 	if err != nil {
+		utils.ClearPendingSelection(ctx)
 		ctx.SetContext("error", true)
 		log.Errorf("redis eval failed, fallback to default lb policy, error informations: %+v", err)
 		return types.ActionContinue
@@ -293,10 +309,13 @@ func (lb GlobalLeastRequestLoadBalancer) HandleHttpResponseBody(ctx wrapper.Http
 }
 
 func (lb GlobalLeastRequestLoadBalancer) HandleHttpStreamDone(ctx wrapper.HttpContext) {
+	routeName, _ := ctx.GetContext("routeName").(string)
+	clusterName, _ := ctx.GetContext("clusterName").(string)
+	if utils.ReleasePendingSelection(ctx, lb.redisClient, fmt.Sprintf(RedisKeyFormat, routeName, clusterName)) {
+		return
+	}
 	isErr, _ := ctx.GetContext("error").(bool)
 	if !isErr {
-		routeName, _ := ctx.GetContext("routeName").(string)
-		clusterName, _ := ctx.GetContext("clusterName").(string)
 		host_selected, _ := ctx.GetContext("host_selected").(string)
 		if host_selected == "" {
 			log.Errorf("get host_selected failed")

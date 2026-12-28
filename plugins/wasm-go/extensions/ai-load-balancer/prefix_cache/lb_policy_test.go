@@ -35,6 +35,8 @@ func evalPrefixCacheLua(t *testing.T, r *fakeRedis, keys []string, argv []string
 	}
 	L.SetGlobal("KEYS", keysTbl)
 
+	// The script reads the pending key and its TTL first, then the prefixes.
+	argv = append([]string{"pending-key", "600"}, argv...)
 	argvTbl := L.NewTable()
 	for i, a := range argv {
 		argvTbl.RawSetInt(i+1, lua.LString(a))

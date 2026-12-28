@@ -34,6 +34,13 @@ const (
 local hset_key = KEYS[2]
 local service_count = tonumber(KEYS[3])
 local ttl = tonumber(KEYS[4])
+local pending_key = ARGV[1]
+
+-- The stream already ended and cancelled this selection.
+if redis.call("GET", pending_key) == "cancelled" then
+    redis.call("DEL", pending_key)
+    return {}
+end
 
 math.randomseed(seed)
 
@@ -66,6 +73,7 @@ for i = 1, service_count do
 end
 
 redis.call("HINCRBY", hset_key, selected, 1)
+redis.call("SET", pending_key, "selected:" .. selected, "EX", ARGV[2])
 if ttl > 0 then
     redis.call("EXPIRE", hset_key, ttl)
 end
@@ -103,6 +111,7 @@ type globalInflightRedisClient interface {
 	Ready() bool
 	Eval(script string, numkeys int, keys, args []interface{}, callback wrapper.RedisResponseCallback) error
 	HIncrBy(key, field string, delta int, callback wrapper.RedisResponseCallback) error
+	Del(key string, callback wrapper.RedisResponseCallback) error
 }
 
 type AdaptiveMetrics struct {
@@ -490,7 +499,13 @@ func (lb ClusterEndpointLoadBalancer) selectGlobalAdaptiveScore(ctx wrapper.Http
 	globalInflightKey := lb.globalInflightKey(routeName)
 	ctx.SetContext("global_inflight_key", globalInflightKey)
 	keys := lb.buildGlobalInflightLuaKeys(nowUnixMs, routeName)
-	err = lb.redisClient.Eval(GlobalInflightLua, len(keys), keys, []interface{}{}, func(response resp.Value) {
+	pendingKey := utils.NewPendingSelectionKey(globalInflightKey)
+	args := []interface{}{pendingKey, utils.PendingSelectionTTLSeconds}
+	utils.MarkSelectionPending(ctx, pendingKey)
+	err = lb.redisClient.Eval(GlobalInflightLua, len(keys), keys, args, func(response resp.Value) {
+		if !utils.FinishPendingSelection(ctx, lb.redisClient, globalInflightKey, response) {
+			return
+		}
 		if err := response.Error(); err != nil {
 			log.Errorf("adaptive score global inflight eval failed, fallback to local adaptive score: %+v", err)
 			candidate := lb.selectLocalAdaptiveScore(ctx)
@@ -517,6 +532,7 @@ func (lb ClusterEndpointLoadBalancer) selectGlobalAdaptiveScore(ctx wrapper.Http
 		proxywasm.ResumeHttpRequest()
 	})
 	if err != nil {
+		utils.ClearPendingSelection(ctx)
 		log.Errorf("adaptive score global inflight eval dispatch failed, fallback to local adaptive score: %+v", err)
 		candidate := lb.selectLocalAdaptiveScore(ctx)
 		log.Debugf("adaptive score fallback selected service: %s", candidate)
@@ -648,12 +664,19 @@ func (lb ClusterEndpointLoadBalancer) HandleHttpResponseBody(ctx wrapper.HttpCon
 }
 
 func (lb ClusterEndpointLoadBalancer) HandleHttpStreamDone(ctx wrapper.HttpContext) {
+	// Only the global decrement below is skipped after a release. The local
+	// counter and the latency statistics keep their own condition.
+	released := false
+	if lb.redisClient != nil {
+		globalInflightKey, _ := ctx.GetContext("global_inflight_key").(string)
+		released = utils.ReleasePendingSelection(ctx, lb.redisClient, globalInflightKey)
+	}
 	candidate, ok := lb.getSelectedService(ctx)
 	if !ok {
 		return
 	}
 	lb.ServiceRequestOngoing[candidate] -= 1
-	if globalSelected, _ := ctx.GetContext("global_inflight_selected").(bool); globalSelected && lb.redisClient != nil {
+	if globalSelected, _ := ctx.GetContext("global_inflight_selected").(bool); globalSelected && !released && lb.redisClient != nil {
 		globalInflightKey, _ := ctx.GetContext("global_inflight_key").(string)
 		if globalInflightKey != "" {
 			if err := lb.redisClient.HIncrBy(globalInflightKey, candidate, -1, nil); err != nil {
