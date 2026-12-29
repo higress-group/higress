@@ -1,0 +1,189 @@
+{
+  "configs": {
+    "default": {
+      "templates": [
+        {
+          "name": "summary",
+          "template": {
+            "model": "fixture-chat",
+            "text": "Summary: {{topic}}"
+          }
+        }
+      ]
+    },
+    "explicit": {
+      "templates": [
+        {
+          "name": "",
+          "template": {
+            "model": "fixture-chat",
+            "text": "empty key"
+          }
+        },
+        {
+          "name": "{\"key\":\"configured\"}",
+          "template": {
+            "model": "fixture-chat",
+            "text": "object key"
+          }
+        },
+        {
+          "name": "[\"configured\"]",
+          "template": {
+            "model": "fixture-chat",
+            "text": "array key"
+          }
+        },
+        {
+          "name": "empty-expansion"
+        }
+      ]
+    },
+    "empty": {
+      "templates": []
+    }
+  },
+  "cases": [
+    {
+      "name": "known",
+      "config": "default",
+      "body": "{\"template\":\"summary\",\"properties\":{\"topic\":\"status\"}}",
+      "forward": "{\"model\":\"fixture-chat\",\"text\":\"Summary: status\"}"
+    },
+    {
+      "name": "known-null-properties",
+      "config": "default",
+      "body": "{\"template\":\"summary\",\"properties\":null}",
+      "forward": "{\"model\":\"fixture-chat\",\"text\":\"Summary: {{topic}}\"}"
+    },
+    {
+      "name": "unknown",
+      "config": "default",
+      "body": "{\"template\":\"retired\",\"properties\":{}}",
+      "missing_name": "retired"
+    },
+    {
+      "name": "unknown-null-properties",
+      "config": "default",
+      "body": "{\"template\":\"retired\",\"properties\":null}",
+      "missing_name": "retired"
+    },
+    {
+      "name": "empty-unconfigured",
+      "config": "default",
+      "body": "{\"template\":\"\",\"properties\":{}}",
+      "missing_name": ""
+    },
+    {
+      "name": "null-unconfigured",
+      "config": "default",
+      "body": "{\"template\":null,\"properties\":{}}",
+      "missing_name": ""
+    },
+    {
+      "name": "unknown-no-properties",
+      "config": "default",
+      "body": "{\"template\":\"retired\"}",
+      "forward": "{\"template\":\"retired\"}"
+    },
+    {
+      "name": "empty-no-properties",
+      "config": "default",
+      "body": "{\"template\":\"\"}",
+      "forward": "{\"template\":\"\"}"
+    },
+    {
+      "name": "null-no-properties",
+      "config": "default",
+      "body": "{\"template\":null}",
+      "forward": "{\"template\":null}"
+    },
+    {
+      "name": "missing-template",
+      "config": "default",
+      "body": "{\"properties\":{}}",
+      "forward": "{\"properties\":{}}"
+    },
+    {
+      "name": "ordinary-request",
+      "config": "default",
+      "body": "{\"model\":\"fixture-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}",
+      "forward": "{\"model\":\"fixture-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"
+    },
+    {
+      "name": "disabled",
+      "config": "default",
+      "body": "{\"template\":\"retired\",\"properties\":{}}",
+      "forward": "{\"template\":\"retired\",\"properties\":{}}",
+      "enable": "false"
+    },
+    {
+      "name": "other-header-value",
+      "config": "default",
+      "body": "{\"template\":\"retired\",\"properties\":{}}",
+      "missing_name": "retired",
+      "enable": "False"
+    },
+    {
+      "name": "explicitly-enabled",
+      "config": "default",
+      "body": "{\"template\":\"retired\",\"properties\":{}}",
+      "missing_name": "retired",
+      "enable": "true"
+    },
+    {
+      "name": "object-unconfigured",
+      "config": "default",
+      "body": "{\"template\":{\"key\":\"retired\"},\"properties\":{}}",
+      "missing_name": "{\"key\":\"retired\"}"
+    },
+    {
+      "name": "array-unconfigured",
+      "config": "default",
+      "body": "{\"template\":[\"retired\"],\"properties\":{}}",
+      "missing_name": "[\"retired\"]"
+    },
+    {
+      "name": "object-configured",
+      "config": "explicit",
+      "body": "{\"template\":{\"key\":\"configured\"},\"properties\":{}}",
+      "forward": "{\"model\":\"fixture-chat\",\"text\":\"object key\"}"
+    },
+    {
+      "name": "array-configured",
+      "config": "explicit",
+      "body": "{\"template\":[\"configured\"],\"properties\":{}}",
+      "forward": "{\"model\":\"fixture-chat\",\"text\":\"array key\"}"
+    },
+    {
+      "name": "special-characters",
+      "config": "default",
+      "body": "{\"template\":\"quote\\\" slash\\\\ line\\n雪\",\"properties\":{}}",
+      "missing_name": "quote\" slash\\ line\n雪"
+    },
+    {
+      "name": "empty-key-configured",
+      "config": "explicit",
+      "body": "{\"template\":\"\",\"properties\":{}}",
+      "forward": "{\"model\":\"fixture-chat\",\"text\":\"empty key\"}"
+    },
+    {
+      "name": "null-uses-empty-key",
+      "config": "explicit",
+      "body": "{\"template\":null,\"properties\":{}}",
+      "forward": "{\"model\":\"fixture-chat\",\"text\":\"empty key\"}"
+    },
+    {
+      "name": "configured-empty-expansion",
+      "config": "explicit",
+      "body": "{\"template\":\"empty-expansion\",\"properties\":{}}",
+      "forward": ""
+    },
+    {
+      "name": "empty-template-table",
+      "config": "empty",
+      "body": "{\"template\":\"summary\",\"properties\":{}}",
+      "missing_name": "summary"
+    }
+  ]
+}
