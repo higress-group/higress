@@ -1141,9 +1141,20 @@ func (v *vertexProvider) buildVertexChatRequest(request *chatCompletionRequest) 
 		return nil, err
 	}
 	if request.Tools != nil {
-		functions := make([]function, 0, len(request.Tools))
+		functions := make([]vertexFunctionDeclaration, 0, len(request.Tools))
 		for _, tool := range request.Tools {
-			functions = append(functions, tool.Function)
+			fn := tool.Function
+			decl := vertexFunctionDeclaration{Name: fn.Name, Description: fn.Description}
+			// Vertex Schema uses defs/ref. Keep JSON Schema references intact in
+			// the mutually exclusive parametersJsonSchema field.
+			_, hasDefs := fn.Parameters["$defs"]
+			_, hasRef := fn.Parameters["$ref"]
+			if hasDefs || hasRef {
+				decl.ParametersJSONSchema = fn.Parameters
+			} else {
+				decl.Parameters = fn.Parameters
+			}
+			functions = append(functions, decl)
 		}
 		vertexRequest.Tools = []vertexTool{
 			{
@@ -1417,6 +1428,13 @@ type vertexFunctionResponseDetail struct {
 type vertexSystemInstruction struct {
 	Role  string       `json:"role"`
 	Parts []vertexPart `json:"parts"`
+}
+
+type vertexFunctionDeclaration struct {
+	Name                 string                 `json:"name"`
+	Description          string                 `json:"description,omitempty"`
+	Parameters           map[string]interface{} `json:"parameters,omitempty"`
+	ParametersJSONSchema map[string]interface{} `json:"parametersJsonSchema,omitempty"`
 }
 
 type vertexTool struct {
