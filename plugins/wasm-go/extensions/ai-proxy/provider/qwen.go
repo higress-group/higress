@@ -130,7 +130,7 @@ func (m *qwenProvider) TransformRequestBodyHeaders(ctx wrapper.HttpContext, apiN
 		if model.Exists() {
 			rawModel := model.String()
 			mappedModel = getMappedModel(rawModel, m.config.modelMapping)
-			newBody, err := sjson.SetBytes(modifiedBody, "model", mappedModel)
+			newBody, err := rewriteModelIfChanged(modifiedBody, model, mappedModel)
 			if err != nil {
 				log.Errorf("Replace model error: %v", err)
 				return newBody, err
