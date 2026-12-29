@@ -139,7 +139,9 @@ func (m *qwenProvider) TransformRequestBodyHeaders(ctx wrapper.HttpContext, apiN
 			}
 			modifiedBody = newBody
 		}
-		if mappedModel != "" && requestBodyHasMessageReasoningContent(modifiedBody) && qwenSupportsPreserveThinking(mappedModel) {
+		if qwenSupportsPreserveThinking(mappedModel) &&
+			gjson.GetBytes(modifiedBody, "preserve_thinking").Raw != "true" &&
+			requestBodyHasMessageReasoningContent(modifiedBody) {
 			// Qwen OpenAI-compatible mode requires top-level preserve_thinking=true
 			// before historical reasoning_content can be reused by supported models.
 			var err error

@@ -194,6 +194,31 @@ func TestTransformRequestBodyHeadersCompatibleModeEnablesPreserveThinkingAfterMo
 	assert.Equal(t, true, gjson.GetBytes(modifiedBody, "preserve_thinking").Bool())
 }
 
+func TestQwenCompatibleThinkingAfterMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name, model, body string
+		want              bool
+	}{
+		{"unsupported", "qwen-plus", `{"model":"alias","messages":[{"reasoning_content":"x"}]}`, false},
+		{"supported", "qwen3.6-plus", `{"model":"alias","messages":[{"reasoning_content":"x"}]}`, true},
+		{"empty", "qwen3.6-plus", `{"model":"alias","messages":[{"reasoning_content":""}]}`, false},
+		{"enabled", "qwen3.6-plus", `{"model":"alias","preserve_thinking":true,"messages":[{"reasoning_content":"x"}]}`, true},
+		{"disabled", "qwen3.6-plus", `{"model":"alias","preserve_thinking":false,"messages":[{"reasoning_content":"x"}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := qwenProvider{config: ProviderConfig{qwenEnableCompatible: true, modelMapping: map[string]string{"alias": tc.model}}}
+			out, err := p.TransformRequestBodyHeaders(nil, ApiNameChatCompletion, []byte(tc.body), nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.model, gjson.GetBytes(out, "model").String())
+			if tc.want {
+				require.Equal(t, gjson.True, gjson.GetBytes(out, "preserve_thinking").Type)
+			} else {
+				require.False(t, gjson.GetBytes(out, "preserve_thinking").Exists())
+			}
+		})
+	}
+}
+
 func TestTransformRequestBodyHeadersCompatibleModeOmitsPreserveThinkingWithoutReasoningHistory(t *testing.T) {
 	provider := &qwenProvider{
 		config: ProviderConfig{
