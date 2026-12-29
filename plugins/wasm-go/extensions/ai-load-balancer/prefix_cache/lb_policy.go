@@ -99,11 +99,11 @@ while index <= #ARGV do
         current_key = hex_xor(current_key, ARGV[index])
     end
     if redis.call("EXISTS", current_key) == 1 then
-        key = current_key
-        local tmp_target = redis.call("GET", key)
+        local tmp_target = redis.call("GET", current_key)
 		if not is_healthy(tmp_target) then
 			break
 		end
+        key = current_key
 		target = tmp_target
         -- update ttl for exist keys
         redis.call("EXPIRE", key, ttl)
@@ -117,20 +117,15 @@ end
 -- global least request
 if target == "" then
 	index = 1
-	local current_count = 0
 	target = default_target
-	if redis.call('HEXISTS', hset_key, target) == 1 then
-		current_count = redis.call('HGET', hset_key, target)
-		for i = 4, #KEYS do
-			if redis.call('HEXISTS', hset_key, KEYS[i]) == 1 then
-				local count = redis.call('HGET', hset_key, KEYS[i])
-				if tonumber(count) < tonumber(current_count) then
-					target = KEYS[i]
-					current_count = count
-				elseif count == current_count and randomBool() then
-					target = KEYS[i]
-				end
-			end
+	local current_count = tonumber(redis.call('HGET', hset_key, target)) or 0
+	for i = 4, #KEYS do
+		local count = tonumber(redis.call('HGET', hset_key, KEYS[i])) or 0
+		if count < current_count then
+			target = KEYS[i]
+			current_count = count
+		elseif count == current_count and randomBool() then
+			target = KEYS[i]
 		end
 	end
 end
