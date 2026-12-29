@@ -809,31 +809,32 @@ func onHttpRequestBody(ctx wrapper.HttpContext, config AIStatisticsConfig, body 
 	ctx.SetContext(tokenusage.CtxKeyRequestModel, requestModel)
 	setSpanAttribute(ArmsRequestModel, requestModel)
 
-	// Set the number of conversation rounds (only if body is available)
-	userPromptCount := 0
-	if len(body) > 0 {
-		if messages := gjson.GetBytes(body, "messages"); messages.Exists() && messages.IsArray() {
-			// OpenAI and Claude/Anthropic format - both use "messages" array with "role" field
-			for _, msg := range messages.Array() {
-				if msg.Get("role").String() == "user" {
-					userPromptCount += 1
-				}
-			}
-		} else if contents := gjson.GetBytes(body, "contents"); contents.Exists() && contents.IsArray() {
-			// Google Gemini GenerateContent
-			for _, content := range contents.Array() {
-				if !content.Get("role").Exists() || content.Get("role").String() == "user" {
-					userPromptCount += 1
-				}
-			}
-		}
-	}
-	ctx.SetUserAttribute(ChatRound, userPromptCount)
+	ctx.SetUserAttribute(ChatRound, countChatRounds(body))
 
 	// Write log
 	debugLogAiLog(ctx)
 	_ = ctx.WriteUserAttributeToLogWithKey(wrapper.AILogKey)
 	return types.ActionContinue
+}
+
+func countChatRounds(body []byte) int {
+	messages := gjson.GetBytes(body, "messages")
+	gemini := !messages.IsArray()
+	if gemini {
+		messages = gjson.GetBytes(body, "contents")
+		if !messages.IsArray() {
+			return 0
+		}
+	}
+	rounds := 0
+	messages.ForEach(func(_, message gjson.Result) bool {
+		role := message.Get("role")
+		if role.String() == "user" || (gemini && !role.Exists()) {
+			rounds++
+		}
+		return true
+	})
+	return rounds
 }
 
 func onHttpResponseHeaders(ctx wrapper.HttpContext, config AIStatisticsConfig) types.Action {

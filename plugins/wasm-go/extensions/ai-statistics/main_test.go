@@ -3186,3 +3186,20 @@ func TestStreamingFramerResyncIntegration(t *testing.T) {
 		})
 	})
 }
+
+func TestCountChatRounds(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{`{"messages":[{"role":"system"},{"role":"user"},{"role":"assistant"},{"role":"tool"},{},{"role":"user"}]}`, 2},
+		{`{"contents":[{},{"role":"model"},{"role":"user"},{"role":null}]}`, 2},
+		{`{"messages":[],"contents":[{}]}`, 0},
+		{`{"messages":null,"contents":[{}]}`, 1},
+		{`{"contents":{"role":"user"}}`, 0},
+		{`{}`, 0},
+		{"", 0},
+	} {
+		require.Equal(t, tc.want, countChatRounds([]byte(tc.body)), tc.body)
+	}
+}
