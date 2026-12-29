@@ -193,7 +193,19 @@ func onHttpRequestHeaders(ctx wrapper.HttpContext, config PluginConfig, log log.
 	return types.HeaderStopIteration
 }
 
+// TrimQuote 把 JSON 字符串字面量还原成纯文本。
+//
+// 调用方传入的是 gjson 的 Raw 字段，也就是带引号的 JSON 字面量。
+// strings.Trim(source, `"`) 只剥引号、不还原转义，会把两种内容写坏：
+//   - 换行符 \n 原样保留成反斜杠加 n，多行回答（代码块、列表）落盘后被压成一行；
+//   - 转义后的尾引号 \" 里的引号也会被 Trim 吃掉，答案末尾出现悬空反斜杠。
+//
+// 因此优先按 JSON 字符串解析；解析失败（调用方已传入纯文本）时退回旧行为。
 func TrimQuote(source string) string {
+	var plain string
+	if err := json.Unmarshal([]byte(source), &plain); err == nil {
+		return plain
+	}
 	return strings.Trim(source, `"`)
 }
 
