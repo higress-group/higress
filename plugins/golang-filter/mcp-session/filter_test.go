@@ -909,3 +909,23 @@ func TestLiveSessionPostAcrossRedisHotUpdate(t *testing.T) {
 	require.NotContains(t, upperReceivedB, "\r\nGET\r\n")
 	require.NotContains(t, upperReceivedB, "PUBLISH")
 }
+
+func TestMergeBuiltinConfigIndependently(t *testing.T) {
+	parent := &config{
+		matchList:     []common.MatchRule{{MatchRulePath: "/parent"}},
+		builtinRoutes: []common.ServerRoute{{Path: "/parent", SSEEndpoint: "/parent/sse"}},
+		ssePathSuffix: "/sse",
+	}
+	p := &Parser{}
+	got := p.Merge(parent, &config{ssePathSuffix: "-events"}).(*config)
+	require.Equal(t, "-events", got.ssePathSuffix)
+	require.Equal(t, "/parent-events", got.builtinRoutes[0].SSEEndpoint)
+	require.Equal(t, "/parent/sse", parent.builtinRoutes[0].SSEEndpoint)
+	got = p.Merge(parent, &config{builtinRoutes: []common.ServerRoute{}}).(*config)
+	require.Empty(t, got.builtinRoutes)
+	require.Equal(t, parent.matchList, got.matchList)
+	got = p.Merge(parent, &config{matchList: []common.MatchRule{}}).(*config)
+	require.Empty(t, got.matchList)
+	require.Equal(t, parent.builtinRoutes, got.builtinRoutes)
+	require.Equal(t, "/sse", got.ssePathSuffix)
+}

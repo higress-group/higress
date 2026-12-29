@@ -9,14 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type mockCAPI struct{}
-
-func (m *mockCAPI) Log(api.LogType, string) {}
-
-func (m *mockCAPI) LogLevel() api.LogType {
-	return api.Debug
-}
-
 type testRequestHeaderMap struct {
 	api.RequestHeaderMap
 	values map[string][]string
@@ -72,8 +64,6 @@ func (c *testDecoderCallbacks) SendLocalReply(responseCode int, bodyText string,
 }
 
 func TestDecodeDataSendsBridgeSafeJSONLocalReplyHeaders(t *testing.T) {
-	api.SetCommonCAPI(&mockCAPI{})
-
 	decoder := &testDecoderCallbacks{}
 	callbacks := &testCallbacks{decoder: decoder}
 	sseServer := common.NewSSEServer(
@@ -83,8 +73,8 @@ func TestDecodeDataSendsBridgeSafeJSONLocalReplyHeaders(t *testing.T) {
 	f := &filter{
 		callbacks: callbacks,
 		config: &config{servers: []*SSEServerWrapper{{
-			BaseServer:   sseServer,
-			HostMatchers: []common.HostMatcher{common.ParseHostPattern("*")},
+			BaseServer:  sseServer,
+			ServerRoute: common.ServerRoute{Path: "/mcp", Hosts: []common.HostMatcher{common.ParseHostPattern("*")}},
 		}}},
 	}
 

@@ -128,7 +128,6 @@ func postMessageHeaders(path, authorization string) testRequestHeaderMap {
 // have its credentials copied onto the wrapper, because that is the only signal
 // the filter uses to decide whether to enforce auth.
 func TestParserWiresBasicAuthCredentialsIntoServerWrapper(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
 	registerStubWriteServer(t, "test-auth-wiring", "admin", "s3cret")
 
 	conf := parseStubServerConfig(t, "test-auth-wiring", "/mcp-servers/auth-wiring", "admin", "s3cret")
@@ -141,7 +140,6 @@ func TestParserWiresBasicAuthCredentialsIntoServerWrapper(t *testing.T) {
 // without valid credentials must be refused before the body is buffered or
 // dispatched, so the write tool never runs.
 func TestDecodeHeadersRejectsUnauthenticatedWrite(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
 	writeCalls := registerStubWriteServer(t, "test-auth-reject", "admin", "s3cret")
 
 	conf := parseStubServerConfig(t, "test-auth-reject", "/mcp-servers/auth-reject", "admin", "s3cret")
@@ -177,7 +175,6 @@ func TestDecodeHeadersRejectsUnauthenticatedWrite(t *testing.T) {
 // with valid credentials the request reaches the MCP dispatch and the write tool
 // executes.
 func TestDecodeDataRunsHandlerForAuthenticatedWrite(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
 	writeCalls := registerStubWriteServer(t, "test-auth-accept", "admin", "s3cret")
 
 	conf := parseStubServerConfig(t, "test-auth-accept", "/mcp-servers/auth-accept", "admin", "s3cret")
@@ -203,8 +200,6 @@ func TestDecodeDataRunsHandlerForAuthenticatedWrite(t *testing.T) {
 // the gate: the registered rag server must opt into BasicAuthProvider and must
 // refuse a config with no credentials, so it is never loaded unauthenticated.
 func TestRAGServerFailsClosedWithoutCredentials(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
-
 	tests := []struct {
 		name string
 		cfg  map[string]any
@@ -236,8 +231,6 @@ func TestRAGServerFailsClosedWithoutCredentials(t *testing.T) {
 // TestRAGServerPublishesCredentialsForAuthGate asserts that a fully configured
 // rag server hands its credentials to the filter gate.
 func TestRAGServerPublishesCredentialsForAuthGate(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
-
 	server := common.GlobalRegistry.NewServerConfig("rag")
 	require.NotNil(t, server)
 
@@ -263,8 +256,6 @@ func TestRAGServerPublishesCredentialsForAuthGate(t *testing.T) {
 // the credentials must be carried across explicitly. A clone reporting an empty
 // username would make the filter treat auth as disabled.
 func TestRAGServerClonePreservesCredentials(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
-
 	server := common.GlobalRegistry.NewServerConfig("rag")
 	require.NotNil(t, server)
 	require.NoError(t, server.ParseConfig(map[string]any{
@@ -305,8 +296,6 @@ func databaseServerConfig(username, password string) map[string]any {
 // BasicAuthProvider and must refuse a config with no credentials, so it is never
 // loaded serving its query and execute tools unauthenticated.
 func TestDatabaseServerFailsClosedWithoutCredentials(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
-
 	tests := []struct {
 		name string
 		cfg  map[string]any
@@ -343,8 +332,6 @@ func TestDatabaseServerFailsClosedWithoutCredentials(t *testing.T) {
 // TestDatabaseServerPublishesCredentialsForAuthGate asserts that a fully
 // configured database server hands its credentials to the filter gate.
 func TestDatabaseServerPublishesCredentialsForAuthGate(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
-
 	server := common.GlobalRegistry.NewServerConfig("database")
 	require.NotNil(t, server)
 
@@ -365,8 +352,6 @@ func TestDatabaseServerPublishesCredentialsForAuthGate(t *testing.T) {
 // what the parser wires into the wrapper: a clone reporting an empty username
 // would make the filter treat auth as disabled.
 func TestDatabaseServerClonePreservesCredentials(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
-
 	server := common.GlobalRegistry.NewServerConfig("database")
 	require.NotNil(t, server)
 	require.NoError(t, server.ParseConfig(databaseServerConfig("admin", "s3cret")))
@@ -382,12 +367,10 @@ func TestDatabaseServerClonePreservesCredentials(t *testing.T) {
 	require.Equal(t, "s3cret", password)
 }
 
-// TestParserSkipsDatabaseServerWithoutCredentials covers the load path: a
+// TestParserReservesDatabaseServerWithoutCredentials covers the load path: a
 // database entry with no credentials must be rejected at parse time, leaving the
-// config with no server to route to.
-func TestParserSkipsDatabaseServerWithoutCredentials(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
-
+// path reserved without a running server.
+func TestParserReservesDatabaseServerWithoutCredentials(t *testing.T) {
 	parsed, err := (&Parser{}).Parse(typedStructAny(t, map[string]any{
 		"servers": []any{
 			map[string]any{
@@ -402,15 +385,17 @@ func TestParserSkipsDatabaseServerWithoutCredentials(t *testing.T) {
 
 	conf := parsed.(*config)
 	t.Cleanup(conf.Destroy)
-	require.Empty(t, conf.servers, "a credential-less database server must not load")
+	require.Len(t, conf.servers, 1)
+	require.Nil(t, conf.servers[0].BaseServer)
+	f, decoder := newTestFilter(conf)
+	require.Equal(t, api.LocalReply, f.DecodeHeaders(postMessageHeaders("/mcp-servers/database", ""), false))
+	require.Equal(t, http.StatusServiceUnavailable, decoder.statusCode)
 }
 
 // TestDatabaseServerEnforcesBasicAuth covers the loaded half: with credentials
 // the database server loads, the filter refuses unauthenticated callers with a
 // 401, and an authenticated caller is let through to the MCP dispatch.
 func TestDatabaseServerEnforcesBasicAuth(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
-
 	parsed, err := (&Parser{}).Parse(typedStructAny(t, map[string]any{
 		"servers": []any{
 			map[string]any{
@@ -469,8 +454,6 @@ func TestDatabaseServerEnforcesBasicAuth(t *testing.T) {
 // the Higress Console API, so it must keep loading without basic auth
 // credentials of its own.
 func TestParserStillLoadsServersWithOtherAuthModels(t *testing.T) {
-	api.SetCommonCAPI(&mockCommonCAPI{})
-
 	parsed, err := (&Parser{}).Parse(typedStructAny(t, map[string]any{
 		"servers": []any{
 			map[string]any{

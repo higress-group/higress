@@ -143,7 +143,7 @@ func (c *ConfigmapMgr) AddOrUpdateHigressConfig(name util.ClusterNamespacedName)
 
 	newHigressConfig := NewDefaultHigressConfig()
 	if err = yaml.Unmarshal([]byte(higressConfigmap.Data[HigressConfigMapKey]), newHigressConfig); err != nil {
-		IngressLog.Errorf("data:%s,  convert to higress config error, error: %+v", higressConfigmap.Data[HigressConfigMapKey], err)
+		IngressLog.Errorf("cannot parse Higress config %s/%s: %v", name.Namespace, name.Name, err)
 		return
 	}
 
@@ -155,8 +155,7 @@ func (c *ConfigmapMgr) AddOrUpdateHigressConfig(name util.ClusterNamespacedName)
 	}
 
 	oldHigressConfig := c.GetHigressConfig()
-	IngressLog.Infof("configmapMgr oldHigressConfig: %s", GetHigressConfigString(oldHigressConfig))
-	IngressLog.Infof("configmapMgr newHigressConfig: %s", GetHigressConfigString(newHigressConfig))
+	// Log only the result. Both revisions can contain DSNs and MCP passwords.
 	result, _ := c.CompareHigressConfig(oldHigressConfig, newHigressConfig)
 	IngressLog.Infof("configmapMgr CompareHigressConfig result is %d", result)
 

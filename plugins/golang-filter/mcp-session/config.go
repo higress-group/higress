@@ -2,6 +2,7 @@ package mcp_session
 
 import (
 	"fmt"
+	"slices"
 
 	_ "net/http/pprof"
 
@@ -18,9 +19,11 @@ const (
 	DefaultServerName = "higress-mcp-server"
 )
 
-var GlobalSSEPathSuffix = "/sse"
+const defaultSSEPathSuffix = "/sse"
 
 type config struct {
+	ssePathSuffix   string
+	builtinRoutes   []common.ServerRoute
 	matchList       []common.MatchRule
 	redisClient     *common.RedisClient
 	sessionRegistry common.SessionRegistry
@@ -42,19 +45,19 @@ func (p *Parser) Parse(any *anypb.Any, callbacks api.ConfigCallbackHandler) (int
 	if err := any.UnmarshalTo(configStruct); err != nil {
 		return nil, err
 	}
-	v := configStruct.Value
+	v := configStruct.Value.AsMap()
 
 	conf := &config{
 		matchList: make([]common.MatchRule, 0),
 	}
 
 	// Parse match_list if exists
-	if matchList, ok := v.AsMap()["match_list"].([]interface{}); ok {
+	if matchList, ok := v["match_list"].([]interface{}); ok {
 		conf.matchList = common.ParseMatchList(matchList)
 	}
 
 	// Redis configuration is optional
-	if redisConfigMap, ok := v.AsMap()["redis"].(map[string]interface{}); ok {
+	if redisConfigMap, ok := v["redis"].(map[string]interface{}); ok {
 		redisConfig, err := common.ParseRedisConfig(redisConfigMap)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse redis config: %w", err)
@@ -71,11 +74,21 @@ func (p *Parser) Parse(any *anypb.Any, callbacks api.ConfigCallbackHandler) (int
 		api.LogDebug("Redis configuration not provided, running without Redis")
 	}
 
-	ssePathSuffix, ok := v.AsMap()["sse_path_suffix"].(string)
+	ssePathSuffix, ok := v["sse_path_suffix"].(string)
 	if !ok || ssePathSuffix == "" {
 		return nil, fmt.Errorf("sse path suffix is not set or empty")
 	}
-	GlobalSSEPathSuffix = ssePathSuffix
+	conf.ssePathSuffix = ssePathSuffix
+	if routes, ok := v["builtin_routes"].([]interface{}); ok {
+		// An explicit empty list clears inherited routes.
+		conf.builtinRoutes = make([]common.ServerRoute, 0, len(routes))
+		for _, raw := range routes {
+			entry, _ := raw.(map[string]interface{})
+			if route, ok := common.ParseServerRoute(entry, ssePathSuffix); ok {
+				conf.builtinRoutes = append(conf.builtinRoutes, route)
+			}
+		}
+	}
 
 	// Create shared MCPServer once during config parsing (thread-safe with sync.RWMutex).
 	// Its name is protocol metadata only: sessions are bound to the per-rule
@@ -101,6 +114,19 @@ func (p *Parser) Merge(parent interface{}, child interface{}) interface{} {
 	newConfig := *parentConfig
 	if childConfig.matchList != nil {
 		newConfig.matchList = childConfig.matchList
+	}
+	if childConfig.builtinRoutes != nil {
+		newConfig.builtinRoutes = childConfig.builtinRoutes
+	}
+	if childConfig.ssePathSuffix != "" {
+		newConfig.ssePathSuffix = childConfig.ssePathSuffix
+		if childConfig.builtinRoutes == nil && newConfig.ssePathSuffix != parentConfig.ssePathSuffix {
+			// Update inherited endpoints without mutating the parent.
+			newConfig.builtinRoutes = slices.Clone(parentConfig.builtinRoutes)
+			for i, route := range newConfig.builtinRoutes {
+				newConfig.builtinRoutes[i].SSEEndpoint = common.BuiltinSSEEndpoint(route.Path, newConfig.ssePathSuffix)
+			}
+		}
 	}
 	return &newConfig
 }

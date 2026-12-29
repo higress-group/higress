@@ -11,6 +11,32 @@ MCP Server is a Golang Filter plugin based on Envoy that provides a unified MCP 
 
 > **Note**: MCP Server requires Higress version 2.1.0 or higher to be used.
 
+## Database MCP endpoint authentication
+
+The database login belongs in the `dsn`. Set a separate MCP username and password in Console. After upgrading, edit and save any existing database server that lacks these credentials. To retain its password on subsequent edits, keep the same username and leave the password blank. Changing the username requires a password.
+
+For manual configuration, set the credentials for each database server in the `higress` field of the `higress-config` ConfigMap. Replace all placeholders and restrict read access to this ConfigMap.
+
+```yaml
+mcpServer:
+  enable: true
+  sse_path_suffix: /sse
+  servers:
+    - name: inventory
+      type: database
+      path: /mcp-servers/inventory
+      domain_list: [mcp.example.com]
+      config:
+        dbType: mysql
+        dsn: "<database DSN>"
+        username: "<MCP username>"
+        password: "<MCP password>"
+```
+
+Use HTTPS and send `Authorization: Basic <base64(MCP_USERNAME:MCP_PASSWORD)>` on POST requests and the SSE handshake. SSE also needs a matching session route and Redis. If consumer Key Auth is enabled, configure a separate header such as `X-API-Key` for the API key.
+
+A server that fails to load returns 503 on its matching hosts and paths. Check the gateway's `mcp-server` logs and correct the configuration. A loaded server returns 401 for missing or incorrect Basic credentials. Upgrade the controller and gateway together to enable SSE checks and local 503 responses on Console database routes.
+
 ## MCP Server Development Guide
 
 ```go

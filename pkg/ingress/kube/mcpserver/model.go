@@ -55,6 +55,7 @@ var (
 )
 
 type McpServer struct {
+	Builtin           bool     `json:"builtin,omitempty"`
 	Name              string   `json:"name,omitempty"`
 	Domains           []string `json:"domains,omitempty"`
 	PathMatchType     string   `json:"path_match_type,omitempty"`
