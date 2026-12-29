@@ -3045,6 +3045,39 @@ func TestStreamingToolCallsSplit(t *testing.T) {
 	})
 }
 
+func TestStreamDoneUsage(t *testing.T) {
+	test.RunTest(t, func(t *testing.T) {
+		event := sseEvent(`{"model":"gpt-4","usage":{"prompt_tokens":11,"completion_tokens":22,"total_tokens":33}}`)
+		for _, tc := range []struct {
+			name         string
+			end, partial bool
+		}{
+			{"cancel", false, false}, {"normal", true, false}, {"incomplete", false, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				host := setupStreamingHost(t, emptyAttributesConfig)
+				defer host.Reset()
+				data := event
+				if tc.partial {
+					data = event[:len(event)/2]
+				}
+				deliverStreamChunk(t, host, data, tc.end)
+				host.CompleteHttp()
+				if tc.partial {
+					_, err := host.GetCounterMetric(streamingMetricName("gpt-4", tokenusage.CtxKeyTotalToken))
+					require.Error(t, err)
+					return
+				}
+				assertTokenMetrics(t, host, "gpt-4", 11, 22, 33)
+				if !tc.end {
+					_, err := host.GetCounterMetric(streamingMetricName("gpt-4", LLMDurationCount))
+					require.Error(t, err)
+				}
+			})
+		}
+	})
+}
+
 // TestStreamingEOSIncompleteTail covers T-24: an unterminated event at
 // end-of-stream is discarded; no usage is fabricated for the partial event
 // and previously recorded values are preserved.

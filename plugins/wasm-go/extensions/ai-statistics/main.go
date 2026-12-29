@@ -41,6 +41,7 @@ func init() {
 		wrapper.ProcessResponseHeaders(onHttpResponseHeaders),
 		wrapper.ProcessStreamingResponseBody(onHttpStreamingBody),
 		wrapper.ProcessResponseBody(onHttpResponseBody),
+		wrapper.ProcessStreamDone(onHttpStreamDone),
 		wrapper.WithRebuildMaxMemBytes[AIStatisticsConfig](vmRebuildMaxMemBytes),
 	)
 }
@@ -943,6 +944,7 @@ func onHttpStreamingBody(ctx wrapper.HttpContext, config AIStatisticsConfig, dat
 		// An unterminated tail is not recoverable and is discarded here. If the
 		// incomplete suffix ever overflowed the cap, the framer entered RESYNC
 		// and counted it; summarize the diagnostic once per request.
+		ctx.SetContext(ctxKeySseFramer, nil)
 		if overflowCount := framer.drain(); overflowCount > 0 {
 			log.Debugf("ai-statistics: sse framer discarded %d oversized incomplete event(s) during this request", overflowCount)
 		}
@@ -972,6 +974,16 @@ func onHttpStreamingBody(ctx wrapper.HttpContext, config AIStatisticsConfig, dat
 		writeMetric(ctx, config, bodyForMetric)
 	}
 	return ret
+}
+
+// A cancelled stream can end without a final body callback. Only report
+// already observed usage; normal EOS clears the framer before writing metrics.
+func onHttpStreamDone(ctx wrapper.HttpContext, config AIStatisticsConfig) {
+	if ctx.GetContext(ctxKeySseFramer) == nil || config.disableOpenaiUsage || ctx.GetUserAttribute(tokenusage.CtxKeyTotalToken) == nil {
+		return
+	}
+	ctx.SetContext(ctxKeySseFramer, nil)
+	writeMetric(ctx, config, nil)
 }
 
 // getTokenUsage is an indirection over tokenusage.GetTokenUsage so integration
