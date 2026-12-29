@@ -142,8 +142,11 @@ func JsonToGrayConfig(json gjson.Result, grayConfig *GrayConfig) error {
 	// 判断 uniqueGrayTag 是否被配置
 	grayConfig.UniqueGrayTagConfigured = json.Get("uniqueGrayTag").Exists()
 	grayConfig.StoreMaxAge = 60 * 60 * 24 * 365 // 默认一年
-	storeMaxAge, err := strconv.Atoi(GetWithDefault(json, "StoreMaxAge", strconv.Itoa(grayConfig.StoreMaxAge)))
-	if err != nil {
+	// 配置项在文档中为 storeMaxAge（camelCase），与其它字段保持一致。
+	// 仅在解析成功（err == nil）时才采用用户配置，解析失败时保留默认值，
+	// 避免非法值把 Max-Age 置为 0 导致 Cookie 立即过期。
+	storeMaxAge, err := strconv.Atoi(GetWithDefault(json, "storeMaxAge", strconv.Itoa(grayConfig.StoreMaxAge)))
+	if err == nil {
 		grayConfig.StoreMaxAge = storeMaxAge
 	}
 

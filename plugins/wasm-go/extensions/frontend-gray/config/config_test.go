@@ -26,6 +26,35 @@ func TestJsonToGrayConfig(t *testing.T) {
 	}
 }
 
+// TestJsonToGrayConfigStoreMaxAge 覆盖 storeMaxAge 配置的解析：
+// 该字段曾因 err 判断写反（仅 err != nil 时赋值）且读取了错误的
+// PascalCase key，导致用户配置被静默忽略，非法的 StoreMaxAge 反而
+// 把 Max-Age 置为 0，使灰度版本 Cookie 立即过期。
+func TestJsonToGrayConfigStoreMaxAge(t *testing.T) {
+	const defaultStoreMaxAge = 60 * 60 * 24 * 365
+
+	t.Run("custom storeMaxAge is applied", func(t *testing.T) {
+		grayConfig := &GrayConfig{}
+		err := JsonToGrayConfig(gjson.Parse(`{"grayKey":"userid","storeMaxAge":3600}`), grayConfig)
+		assert.NoError(t, err)
+		assert.Equal(t, 3600, grayConfig.StoreMaxAge)
+	})
+
+	t.Run("default storeMaxAge is used when absent", func(t *testing.T) {
+		grayConfig := &GrayConfig{}
+		err := JsonToGrayConfig(gjson.Parse(`{"grayKey":"userid"}`), grayConfig)
+		assert.NoError(t, err)
+		assert.Equal(t, defaultStoreMaxAge, grayConfig.StoreMaxAge)
+	})
+
+	t.Run("invalid storeMaxAge falls back to default", func(t *testing.T) {
+		grayConfig := &GrayConfig{}
+		err := JsonToGrayConfig(gjson.Parse(`{"grayKey":"userid","storeMaxAge":"not-a-number"}`), grayConfig)
+		assert.NoError(t, err)
+		assert.Equal(t, defaultStoreMaxAge, grayConfig.StoreMaxAge)
+	})
+}
+
 // TestJsonToGrayConfigRuleValidation 覆盖灰度部署与灰度规则名字一致性的校验：
 // 启用且未配置 weight 的 grayDeployments 必须能匹配到同名 rules，否则配置解析
 // 直接返回错误，让问题在插件启动时暴露，而不是等到每个 HTML 请求再 panic。
