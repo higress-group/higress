@@ -212,3 +212,13 @@ func TestTransformRequestBodyHeadersCompatibleModeOmitsPreserveThinkingWithoutRe
 	require.NoError(t, err)
 	assert.False(t, gjson.GetBytes(modifiedBody, "preserve_thinking").Exists())
 }
+
+func TestQwenImageGenerationPath(t *testing.T) {
+	init := &qwenProviderInitializer{}
+	api := string(ApiNameImageGeneration)
+	assert.Equal(t, "/compatible-mode/v1/images/generations", init.DefaultCapabilities(true)[api])
+	assert.NotContains(t, init.DefaultCapabilities(false), api)
+	cfg := ProviderConfig{capabilities: map[string]string{api: "/custom/images"}}
+	cfg.setDefaultCapabilities(init.DefaultCapabilities(true))
+	assert.Equal(t, "/custom/images", cfg.capabilities[api])
+}

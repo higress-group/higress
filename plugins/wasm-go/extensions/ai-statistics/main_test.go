@@ -540,6 +540,23 @@ func getAILogAttributes(t *testing.T, host test.TestHost) map[string]interface{}
 	return attrs
 }
 
+func TestCountChatRounds(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{`{"messages":[{"role":"system"},{"role":"user"},{"role":"assistant"},{"role":"tool"},{},{"role":"user"}]}`, 2},
+		{`{"contents":[{},{"role":"model"},{"role":"user"},{"role":null}]}`, 2},
+		{`{"messages":[],"contents":[{}]}`, 0},
+		{`{"messages":null,"contents":[{}]}`, 1},
+		{`{"contents":{"role":"user"}}`, 0},
+		{`{}`, 0},
+		{"", 0},
+	} {
+		require.Equal(t, tc.want, countChatRounds([]byte(tc.body)), tc.body)
+	}
+}
+
 func TestOnHttpStreamingBody(t *testing.T) {
 	test.RunTest(t, func(t *testing.T) {
 		// 测试流式响应体处理
@@ -3187,19 +3204,58 @@ func TestStreamingFramerResyncIntegration(t *testing.T) {
 	})
 }
 
-func TestCountChatRounds(t *testing.T) {
+type deltaContext struct{ wrapper.HttpContext }
+
+func (deltaContext) GetContext(string) interface{}               { return nil }
+func (deltaContext) GetBoolContext(_ string, fallback bool) bool { return fallback }
+
+func (deltaContext) SetContext(string, interface{})                    {}
+func (deltaContext) SetUserAttribute(string, interface{})              {}
+func (deltaContext) GetUserAttribute(string) interface{}               { return nil }
+func (deltaContext) GetStringContext(_ string, fallback string) string { return fallback }
+
+func BenchmarkUsageDetails(b *testing.B) {
+	event := sseEvent(`{"model":"gpt-4","usage":{"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}`)
+	ctx := deltaContext{}
+	b.ReportAllocs()
+	for b.Loop() {
+		processTokenUsageEvent(ctx, event)
+	}
+}
+
+func BenchmarkContentDelta(b *testing.B) {
+	event := sseEvent(`{"choices":[{"delta":{"content":"Hello"}}],"model":"gpt-4"}`)
+	ctx := deltaContext{}
+	b.ReportAllocs()
+	for b.Loop() {
+		processTokenUsageEvent(ctx, event)
+	}
+}
+
+func TestUsageEventSelection(t *testing.T) {
+	original := getTokenUsage
+	defer func() { getTokenUsage = original }()
+	calls := 0
+	getTokenUsage = func(wrapper.HttpContext, []byte) tokenusage.TokenUsage {
+		calls++
+		return tokenusage.TokenUsage{}
+	}
 	for _, tc := range []struct {
-		body string
-		want int
+		payload string
+		want    int
 	}{
-		{`{"messages":[{"role":"system"},{"role":"user"},{"role":"assistant"},{"role":"tool"},{},{"role":"user"}]}`, 2},
-		{`{"contents":[{},{"role":"model"},{"role":"user"},{"role":null}]}`, 2},
-		{`{"messages":[],"contents":[{}]}`, 0},
-		{`{"messages":null,"contents":[{}]}`, 1},
-		{`{"contents":{"role":"user"}}`, 0},
-		{`{}`, 0},
-		{"", 0},
+		{`{"choices":[{"delta":{"content":"hello"}}]}`, 0},
+		{"[DONE]", 0},
+		{`{"usage":{"prompt_tokens":0}}`, 1},
+		{`{"message":{"usage":{"input_tokens":1}}}`, 1},
+		{`{"usageMetadata":{"promptTokenCount":1}}`, 1},
+		{`{"type":"response.completed"}`, 1},
+		{`{"type":"response.failed","response":{"usage":{"input_tokens":2}}}`, 1},
+		{`{"type":"response.incomplete","response":{"usage":{"output_tokens":4}}}`, 1},
+		{`{"u\u0073age":{"prompt_tokens":1}}`, 1},
 	} {
-		require.Equal(t, tc.want, countChatRounds([]byte(tc.body)), tc.body)
+		calls = 0
+		processTokenUsageEvent(deltaContext{}, sseEvent(tc.payload))
+		require.Equal(t, tc.want, calls, tc.payload)
 	}
 }

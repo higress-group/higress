@@ -1107,6 +1107,10 @@ func isDeveloperRoleSupported(providerType string) bool {
 // convertDeveloperRoleToSystem converts "developer" roles to "system" role in the request body.
 // This is used for providers that don't support the "developer" role.
 func convertDeveloperRoleToSystem(body []byte) ([]byte, error) {
+	// Escaped role values need the decoder. A false positive only costs a decode.
+	if !bytes.Contains(body, []byte(`"developer"`)) && !bytes.Contains(body, []byte(`\u`)) {
+		return body, nil
+	}
 	request := &chatCompletionRequest{}
 	if err := json.Unmarshal(body, request); err != nil {
 		return body, fmt.Errorf("unable to unmarshal request for developer role conversion: %v", err)
@@ -1457,10 +1461,18 @@ func (c *ProviderConfig) defaultTransformRequestBody(ctx wrapper.HttpContext, ap
 			ctx.SetContext(ctxKeyIsStreaming, false)
 		}
 	}
-	model := gjson.GetBytes(body, "model").String()
+	field := gjson.GetBytes(body, "model")
+	model := field.String()
 	ctx.SetContext(ctxKeyOriginalRequestModel, model)
 	mappedModel := getMappedModel(model, c.modelMapping)
 	ctx.SetContext(ctxKeyFinalRequestModel, mappedModel)
+	return rewriteModelIfChanged(body, field, mappedModel)
+}
+
+func rewriteModelIfChanged(body []byte, field gjson.Result, mappedModel string) ([]byte, error) {
+	if field.Type == gjson.String && field.Str == mappedModel && gjson.Valid(field.Raw) {
+		return body, nil
+	}
 	return sjson.SetBytes(body, "model", mappedModel)
 }
 
