@@ -27,6 +27,7 @@ description: AI可观测配置参考
 | `use_default_attributes` | bool | 非必填  | false   | 是否使用默认完整属性配置，包含 messages、answer、question 等所有字段。适用于调试、审计场景 |
 | `use_default_response_attributes` | bool | 非必填  | false   | 是否使用轻量级默认属性配置（推荐），包含 model 和 token 统计，不缓冲流式响应体。适用于高并发生产环境 |
 | `attributes` | []Attribute | 非必填  | -   | 用户希望记录在log/span中的信息 |
+| `disable_consumer_metric_label` | bool | 非必填 | false | 设为 true 时，指标中的消费者标签统一为 `none`，减少消费者数量较多时的指标序列。保留路由、上游和模型维度，不影响日志。 |
 | `disable_openai_usage` | bool | 非必填  | false   | 非openai兼容协议时，model、token的支持非标，配置为true时可以避免报错 |
 | `value_length_limit` | int | 非必填  | 4000   | 记录的单个value的长度限制 |
 | `max_request_body_bytes` | int | 非必填  | 104857600 (100 MiB)   | 请求体缓冲的最大字节数。支持通过 matchRules 进行路由级覆盖，避免大体积非 AI 上传（如 multipart/form-data）被 Envoy 以 413 拒绝。取值范围为 1 到 209715200（200 MiB，即插件 VM 的内存重建上限），超出范围或非数字时插件配置加载失败 |
