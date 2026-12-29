@@ -283,10 +283,7 @@ func handleJsonBody(ctx wrapper.HttpContext, config ModelRouterConfig, body []by
 	}
 
 	if config.addProviderHeader != "" {
-		parts := strings.SplitN(modelValue, "/", 2)
-		if len(parts) == 2 {
-			provider := parts[0]
-			model := parts[1]
+		if provider, model, found := strings.Cut(modelValue, "/"); found {
 			_ = proxywasm.ReplaceHttpRequestHeader(config.addProviderHeader, provider)
 
 			if !config.keepOriginalModelName {
@@ -351,10 +348,7 @@ func handleMultipartBody(ctx wrapper.HttpContext, config ModelRouterConfig, body
 			}
 
 			if config.addProviderHeader != "" {
-				parts := strings.SplitN(modelValue, "/", 2)
-				if len(parts) == 2 {
-					provider := parts[0]
-					model := parts[1]
+				if provider, model, found := strings.Cut(modelValue, "/"); found {
 					_ = proxywasm.ReplaceHttpRequestHeader(config.addProviderHeader, provider)
 
 					if !config.keepOriginalModelName {
