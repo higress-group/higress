@@ -405,6 +405,12 @@ func TestOpenRouter(t *testing.T) {
 	test.RunOpenRouterClaudeAutoConversionTests(t)
 }
 
+func TestOpenCode(t *testing.T) {
+	test.RunOpenCodeParseConfigTests(t)
+	test.RunOpenCodeOnHttpRequestHeadersTests(t)
+	test.RunOpenCodeOnHttpRequestBodyTests(t)
+}
+
 func TestZhipuAI(t *testing.T) {
 	test.RunZhipuAIClaudeAutoConversionTests(t)
 }

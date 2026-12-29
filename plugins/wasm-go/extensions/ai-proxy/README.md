@@ -194,6 +194,15 @@ Grok 所对应的 `type` 为 `grok`。它并无特有的配置字段。
 
 OpenRouter 所对应的 `type` 为 `openrouter`。它并无特有的配置字段。
 
+#### OpenCode
+
+OpenCode 所对应的 `type` 为 `opencode`。默认转发至 `opencode.ai/inference/openai/v1` 下的 OpenAI 兼容接口（chat completions、responses、embeddings 和 models）。`apiTokens` 为必填项，需填写未带 `Bearer ` 前缀的原始 API Key，插件会发送 `Authorization: Bearer <apiToken>`。客户端携带的 `x-opencode-session` 等请求头会透传至上游。
+
+| 名称               | 数据类型 | 填写要求 | 默认值                  | 描述                                                                                                                                                   |
+|--------------------|----------|----------|-------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `opencodeDomain`   | string   | 非必填   | `opencode.ai`          | 覆盖 OpenCode 上游域名（仅主机名，可带端口，不支持协议头或路径）。若同时配置共享的 `providerDomain`，则 `providerDomain` 优先。 |
+| `opencodeBasePath` | string   | 非必填   | `/inference/openai/v1` | 替换完整的带版本号基础路径；不会自动追加 `/v1`，各能力路径按 `{opencodeBasePath}/<endpoint>` 拼接。 |
+
 #### Fireworks AI
 
 Fireworks AI 所对应的 `type` 为 `fireworks`。它并无特有的配置字段。
