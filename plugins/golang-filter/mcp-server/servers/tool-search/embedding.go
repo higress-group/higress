@@ -19,7 +19,7 @@ type EmbeddingClient struct {
 
 // NewEmbeddingClient creates a new EmbeddingClient instance for OpenAI-compatible APIs
 func NewEmbeddingClient(apiKey, baseURL, model string, dimensions int) *EmbeddingClient {
-	api.LogInfof("Creating EmbeddingClient with baseURL: %s, model: %s, dimensions: %d", baseURL, model, dimensions)
+	api.LogInfof("Creating EmbeddingClient with %d dimensions", dimensions)
 
 	// Create client with timeout
 	client := openai.NewClient(

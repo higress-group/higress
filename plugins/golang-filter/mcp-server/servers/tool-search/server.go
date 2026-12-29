@@ -82,7 +82,7 @@ func (c *ToolSearchConfig) ParseConfig(config map[string]any) error {
 		c.description = "Tool search server for semantic similarity search"
 	}
 
-	api.LogDebugf("ToolSearchConfig ParseConfig: %+v", config)
+	api.LogDebug("tool-search config parsed")
 	return nil
 }
 
