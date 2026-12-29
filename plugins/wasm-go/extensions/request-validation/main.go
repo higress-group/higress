@@ -96,6 +96,9 @@ func normalizeJSONNumber(number json.Number) (json.Number, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid JSON number")
 	}
+	if value == 0 && acceptsDecimalUnderflow(literal) {
+		return json.Number(strconv.FormatFloat(value, 'g', -1, 64)), nil
+	}
 	rational, ok := new(big.Rat).SetString(literal)
 	if !ok {
 		return "", fmt.Errorf("invalid JSON number")
@@ -110,6 +113,36 @@ func normalizeJSONNumber(number json.Number) (json.Number, error) {
 		return json.Number(strconv.FormatFloat(value, 'g', -1, 64)), nil
 	}
 	return number, nil
+}
+
+// acceptsDecimalUnderflow recognizes a conservative subset of JSON decimals.
+// Go 1.24.4 math/big/ratconv.go accepts a nonzero decimal mantissa with
+// no fractional digits when the absolute exponent is at most 1e6.
+// Call only after ParseFloat succeeds and rounds the literal to zero.
+func acceptsDecimalUnderflow(literal string) bool {
+	coefficient, exponent, found := strings.Cut(strings.ToLower(literal), "e-")
+	if !found {
+		return false
+	}
+	coefficient = strings.TrimPrefix(coefficient, "-")
+	if len(coefficient) == 0 || len(coefficient) > 19 || coefficient[0] < '1' || coefficient[0] > '9' {
+		return false
+	}
+	for _, digit := range coefficient {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	if len(exponent) == 0 {
+		return false
+	}
+	for _, digit := range exponent {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	parsed, err := strconv.ParseUint(exponent, 10, 64)
+	return err == nil && parsed <= 1_000_000
 }
 
 func validateJSONDocument(schema *jsonschema.Schema, document interface{}) (err error) {
