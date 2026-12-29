@@ -205,10 +205,9 @@ func TestFrameSSEEventsClaudeUsageSurvivesSplitMessageStart(t *testing.T) {
 
 	baseline := render(t, intact)
 	require.Contains(t, baseline, `"prompt_tokens":42`)
-	// completion follows the provider's existing accumulation: message_start's
-	// output_tokens (1) plus message_delta's output_tokens (9).
-	require.Contains(t, baseline, `"completion_tokens":10`)
-	require.Contains(t, baseline, `"total_tokens":52`)
+	// The cumulative snapshot of 9 already includes the initial token.
+	require.Contains(t, baseline, `"completion_tokens":9`)
+	require.Contains(t, baseline, `"total_tokens":51`)
 
 	for i := 1; i < len(intact); i++ {
 		got := render(t, intact[:i], intact[i:])
