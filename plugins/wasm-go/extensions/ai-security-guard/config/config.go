@@ -188,6 +188,26 @@ func (m *Matcher) match(consumer string) bool {
 	}
 }
 
+// buildMatcher 根据配置的 matchType 构造匹配器。正则来自用户配置，
+// 必须用 regexp.Compile 校验：MustCompile 在正则非法时会 panic，而配置解析发生在
+// OnPluginStart / OnConfigure 中，panic 会直接让插件 VM 崩溃，而不是返回配置错误。
+// matched=false 表示 matchType 不是受支持的类型，调用方不应写入 matcher。
+func buildMatcher(consumerName, matchType interface{}) (Matcher, bool, error) {
+	switch fmt.Sprint(matchType) {
+	case "exact":
+		return Matcher{Exact: fmt.Sprint(consumerName)}, true, nil
+	case "prefix":
+		return Matcher{Prefix: fmt.Sprint(consumerName)}, true, nil
+	case "regexp":
+		re, err := regexp.Compile(fmt.Sprint(consumerName))
+		if err != nil {
+			return Matcher{}, false, err
+		}
+		return Matcher{Re: re}, true, nil
+	}
+	return Matcher{}, false, nil
+}
+
 type AISecurityConfig struct {
 	Client                                 wrapper.HttpClient
 	Host                                   string
@@ -413,13 +433,12 @@ func (config *AISecurityConfig) Parse(json gjson.Result) error {
 			if !ok1 || !ok2 {
 				continue
 			}
-			switch fmt.Sprint(matchType) {
-			case "exact":
-				m["matcher"] = Matcher{Exact: fmt.Sprint(consumerName)}
-			case "prefix":
-				m["matcher"] = Matcher{Prefix: fmt.Sprint(consumerName)}
-			case "regexp":
-				m["matcher"] = Matcher{Re: regexp.MustCompile(fmt.Sprint(consumerName))}
+			matcher, matched, err := buildMatcher(consumerName, matchType)
+			if err != nil {
+				return fmt.Errorf("invalid regexp in consumerRequestCheckService: %w", err)
+			}
+			if matched {
+				m["matcher"] = matcher
 			}
 			config.ConsumerRequestCheckService = append(config.ConsumerRequestCheckService, m)
 		}
@@ -435,13 +454,12 @@ func (config *AISecurityConfig) Parse(json gjson.Result) error {
 			if !ok1 || !ok2 {
 				continue
 			}
-			switch fmt.Sprint(matchType) {
-			case "exact":
-				m["matcher"] = Matcher{Exact: fmt.Sprint(consumerName)}
-			case "prefix":
-				m["matcher"] = Matcher{Prefix: fmt.Sprint(consumerName)}
-			case "regexp":
-				m["matcher"] = Matcher{Re: regexp.MustCompile(fmt.Sprint(consumerName))}
+			matcher, matched, err := buildMatcher(consumerName, matchType)
+			if err != nil {
+				return fmt.Errorf("invalid regexp in consumerResponseCheckService: %w", err)
+			}
+			if matched {
+				m["matcher"] = matcher
 			}
 			config.ConsumerResponseCheckService = append(config.ConsumerResponseCheckService, m)
 		}
@@ -460,13 +478,12 @@ func (config *AISecurityConfig) Parse(json gjson.Result) error {
 			if !ok1 || !ok2 {
 				continue
 			}
-			switch fmt.Sprint(matchType) {
-			case "exact":
-				m["matcher"] = Matcher{Exact: fmt.Sprint(consumerName)}
-			case "prefix":
-				m["matcher"] = Matcher{Prefix: fmt.Sprint(consumerName)}
-			case "regexp":
-				m["matcher"] = Matcher{Re: regexp.MustCompile(fmt.Sprint(consumerName))}
+			matcher, matched, err := buildMatcher(consumerName, matchType)
+			if err != nil {
+				return fmt.Errorf("invalid regexp in consumerRiskLevel: %w", err)
+			}
+			if matched {
+				m["matcher"] = matcher
 			}
 			if ra, ok := m["riskAction"]; ok {
 				raStr := fmt.Sprint(ra)
