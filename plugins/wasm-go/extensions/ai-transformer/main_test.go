@@ -573,3 +573,42 @@ func TestCompleteFlow(t *testing.T) {
 		})
 	})
 }
+
+func TestExtraceHttpFrame(t *testing.T) {
+	cases := []struct {
+		name        string
+		frame       string
+		wantErr     bool
+		wantHeaders [][2]string
+		wantBody    []byte
+	}{
+		{name: "no separator", frame: "Content-Type: application/json", wantErr: true},
+		{name: "malformed header", frame: "badheader\n\nbody", wantErr: true},
+		{
+			name:        "valid",
+			frame:       "Content-Type:application/json\n\nbody",
+			wantHeaders: [][2]string{{"Content-Type", "application/json"}},
+			wantBody:    []byte("body"),
+		},
+		{
+			name:        "valid with CRLF",
+			frame:       "Content-Type:application/json\r\nX-Test:1\r\n\r\nbody",
+			wantHeaders: [][2]string{{"Content-Type", "application/json"}, {"X-Test", "1"}},
+			wantBody:    []byte("body"),
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h, b, err := extraceHttpFrame(c.frame)
+			if c.wantErr {
+				require.ErrorIs(t, err, errInvalidHttpFrame)
+				require.Nil(t, h)
+				require.Nil(t, b)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, c.wantHeaders, h)
+			require.Equal(t, c.wantBody, b)
+		})
+	}
+}

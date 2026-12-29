@@ -78,13 +78,21 @@ func getSplitPos(header string) int {
 	return -1
 }
 
+var errInvalidHttpFrame = errors.New("invalid http frame")
+
 func extraceHttpFrame(frame string) ([][2]string, []byte, error) {
+	// LLMs often answer with CRLF line endings. Normalize them so that the
+	// header/body separator is found and header values carry no trailing '\r'.
+	frame = strings.ReplaceAll(frame, "\r\n", "\n")
 	pos := strings.Index(frame, "\n\n")
+	if pos == -1 {
+		return nil, nil, errInvalidHttpFrame
+	}
 	headers := [][2]string{}
 	for _, header := range strings.Split(frame[:pos], "\n") {
 		splitPos := getSplitPos(header)
 		if splitPos == -1 {
-			return nil, nil, errors.New("invalid http frame.")
+			return nil, nil, errInvalidHttpFrame
 		}
 		headers = append(headers, [2]string{header[:splitPos], header[splitPos+1:]})
 	}
@@ -124,8 +132,15 @@ func onHttpRequestBody(ctx wrapper.HttpContext, config AITransformerConfig, body
 		hds,
 		[]byte(llmRequestBody),
 		func(statusCode int, responseHeaders http.Header, responseBody []byte) {
+			if statusCode != http.StatusOK {
+				log.Errorf("llm request for request transform failed with status %d, skipping transform", statusCode)
+				proxywasm.ResumeHttpRequest()
+				return
+			}
 			newHeaders, newBody, err := extraceHttpFrame(gjson.GetBytes(responseBody, "output.text").String())
-			if err == nil {
+			if err != nil {
+				log.Errorf("failed to extract http frame from llm response, skipping request transform: %v", err)
+			} else {
 				proxywasm.ReplaceHttpRequestHeaders(newHeaders)
 				proxywasm.ReplaceHttpRequestBody(newBody)
 			}
@@ -166,8 +181,15 @@ func onHttpResponseBody(ctx wrapper.HttpContext, config AITransformerConfig, bod
 		hds,
 		[]byte(llmRequestBody),
 		func(statusCode int, responseHeaders http.Header, responseBody []byte) {
+			if statusCode != http.StatusOK {
+				log.Errorf("llm request for response transform failed with status %d, skipping transform", statusCode)
+				proxywasm.ResumeHttpResponse()
+				return
+			}
 			newHeaders, newBody, err := extraceHttpFrame(gjson.GetBytes(responseBody, "output.text").String())
-			if err == nil {
+			if err != nil {
+				log.Errorf("failed to extract http frame from llm response, skipping response transform: %v", err)
+			} else {
 				proxywasm.ReplaceHttpResponseHeaders(newHeaders)
 				proxywasm.ReplaceHttpResponseBody(newBody)
 			}
