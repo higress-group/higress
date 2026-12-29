@@ -253,7 +253,10 @@ func onHttpRequestBody(ctx wrapper.HttpContext, config PluginConfig, body []byte
 		}, config.LLMInfo.ProxyTimeout)
 	if llmProxyErr != nil {
 		log.Errorf("llmProxy intent error: %s", llmProxyErr.Error())
+		// 同步分发失败意味着不会有任何回调来唤醒这个请求，此时必须放行；
+		// 若在此之后再返回 ActionPause，请求会一直挂起直到客户端超时。
 		_ = proxywasm.ResumeHttpRequest()
+		return types.ActionContinue
 	}
 	log.Debug("end onHttpRequestHeaders function.")
 	return types.ActionPause
