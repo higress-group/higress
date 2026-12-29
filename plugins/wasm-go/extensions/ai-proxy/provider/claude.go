@@ -12,6 +12,7 @@ import (
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/higress-group/wasm-go/pkg/log"
 	"github.com/higress-group/wasm-go/pkg/wrapper"
+	"github.com/tidwall/gjson"
 )
 
 // claudeProvider is the provider for Claude service.
@@ -444,6 +445,11 @@ func (c *claudeProvider) OnStreamingResponseBody(ctx wrapper.HttpContext, name A
 				if err := json.Unmarshal([]byte(jsonData), &claudeResponse); err != nil {
 					log.Errorf("unable to unmarshal claude response: %v", err)
 					continue
+				}
+				// An omitted count must not reset an earlier snapshot. Keep an explicit zero.
+				if claudeResponse.Type == "message_delta" && claudeResponse.Usage != nil &&
+					claudeResponse.Usage.OutputTokens == 0 && gjson.Get(jsonData, "usage.output_tokens").Type != gjson.Number {
+					claudeResponse.Usage = nil
 				}
 				response := c.streamResponseClaude2OpenAI(ctx, &claudeResponse)
 				if response != nil {
@@ -879,6 +885,7 @@ func (c *claudeProvider) streamResponseClaude2OpenAI(ctx wrapper.HttpContext, or
 				PromptTokens:     origResponse.Message.Usage.InputTokens,
 				CompletionTokens: origResponse.Message.Usage.OutputTokens,
 			}
+			state.usage.TotalTokens = state.usage.PromptTokens + state.usage.CompletionTokens
 			state.serviceTier = origResponse.Message.Usage.ServiceTier
 		}
 		var index int
@@ -992,7 +999,8 @@ func (c *claudeProvider) streamResponseClaude2OpenAI(ctx wrapper.HttpContext, or
 
 	case "message_delta":
 		if origResponse.Usage != nil {
-			state.usage.CompletionTokens += origResponse.Usage.OutputTokens
+			// Anthropic reports cumulative output tokens, not an increment.
+			state.usage.CompletionTokens = origResponse.Usage.OutputTokens
 			state.usage.TotalTokens = state.usage.PromptTokens + state.usage.CompletionTokens
 		}
 

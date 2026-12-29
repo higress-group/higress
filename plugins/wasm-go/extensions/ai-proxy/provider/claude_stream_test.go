@@ -98,7 +98,7 @@ func TestClaudeProvider_StreamStateInitialization(t *testing.T) {
 			end = convertClaudeTestStream(t, p, a, `data: {"type":"message_stop"}`+"\n\n", false)
 			require.Len(t, end, 1)
 			assert.Equal(t, "msg_a", end[0].Id)
-			assert.Equal(t, &usage{PromptTokens: 10, CompletionTokens: 1}, end[0].Usage)
+			assert.Equal(t, &usage{PromptTokens: 10, CompletionTokens: 1, TotalTokens: 11}, end[0].Usage)
 
 			convertClaudeTestStream(t, p, a, `data: {"type":"message_start"}`+"\n\n", false)
 			end = convertClaudeTestStream(t, p, a, `data: {"type":"message_stop"}`+"\n\n", true)
@@ -224,4 +224,30 @@ func convertClaudeTestStream(t *testing.T, p StreamingResponseBodyHandler, ctx w
 		responses = append(responses, response)
 	}
 	return responses
+}
+
+func TestClaudeCumulativeOutput(t *testing.T) {
+	initClaudeStreamTestHost(t)
+	for _, tc := range []struct {
+		name      string
+		snapshots []string
+		want      int
+	}{
+		{"start only", nil, 1},
+		{"single", []string{`{"output_tokens":40}`}, 40},
+		{"repeated", []string{`{"output_tokens":10}`, `{"output_tokens":40}`, `{"output_tokens":40}`, `{}`}, 40},
+		{"explicit zero", []string{`{"output_tokens":0}`}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, newCtx := newClaudeStreamTestProvider(t, "claude")
+			ctx := newCtx()
+			convertClaudeTestStream(t, p, ctx, `data: {"type":"message_start","message":{"id":"m","usage":{"input_tokens":5,"output_tokens":1}}}`+"\n\n", false)
+			for _, s := range tc.snapshots {
+				convertClaudeTestStream(t, p, ctx, `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":`+s+"}\n\n", false)
+			}
+			end := convertClaudeTestStream(t, p, ctx, `data: {"type":"message_stop"}`+"\n\n", true)
+			require.Len(t, end, 1)
+			require.Equal(t, &usage{PromptTokens: 5, CompletionTokens: tc.want, TotalTokens: 5 + tc.want}, end[0].Usage)
+		})
+	}
 }
