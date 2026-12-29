@@ -857,6 +857,24 @@ func onHttpResponseHeaders(ctx wrapper.HttpContext, config AIStatisticsConfig) t
 	return types.ActionContinue
 }
 
+// Observe a complete event rather than a callback that may split the ID.
+func recordStreamMetadata(ctx wrapper.HttpContext, event []byte, disableUsage bool) {
+	if id := wrapper.GetValueFromBody(event, []string{"id", "response.id", "responseId", "message.id"}); id != nil && id.String() != "" {
+		ctx.SetUserAttribute(ChatID, id.String())
+	}
+	// Respect explicit model attributes and the existing usage opt-out.
+	if disableUsage || ctx.GetUserAttribute(tokenusage.CtxKeyModel) != nil {
+		return
+	}
+	model := wrapper.GetValueFromBody(event, []string{
+		tokenusage.ModelPathOpenAIChatCompletions, tokenusage.ModelPathOpenAIResponses,
+		tokenusage.ModelPathAnthropicMessages, tokenusage.ModelPathGeminiGenerateContent,
+	})
+	if model != nil && model.Type == gjson.String && model.String() != "" && model.String() != tokenusage.ModelUnknown {
+		ctx.SetUserAttribute(tokenusage.CtxKeyModel, model.String())
+	}
+}
+
 func onHttpStreamingBody(ctx wrapper.HttpContext, config AIStatisticsConfig, data []byte, endOfStream bool) (ret []byte) {
 	// Fail-open boundary (Design #4249): the named return is pre-set to the
 	// original data and all observability logic below runs under a local
@@ -970,24 +988,6 @@ func onHttpStreamingBody(ctx wrapper.HttpContext, config AIStatisticsConfig, dat
 		writeMetric(ctx, config, bodyForMetric)
 	}
 	return ret
-}
-
-// Observe a complete event rather than a callback that may split the ID.
-func recordStreamMetadata(ctx wrapper.HttpContext, event []byte, disableUsage bool) {
-	if id := wrapper.GetValueFromBody(event, []string{"id", "response.id", "responseId", "message.id"}); id != nil && id.String() != "" {
-		ctx.SetUserAttribute(ChatID, id.String())
-	}
-	// Respect explicit model attributes and the existing usage opt-out.
-	if disableUsage || ctx.GetUserAttribute(tokenusage.CtxKeyModel) != nil {
-		return
-	}
-	model := wrapper.GetValueFromBody(event, []string{
-		tokenusage.ModelPathOpenAIChatCompletions, tokenusage.ModelPathOpenAIResponses,
-		tokenusage.ModelPathAnthropicMessages, tokenusage.ModelPathGeminiGenerateContent,
-	})
-	if model != nil && model.Type == gjson.String && model.String() != "" && model.String() != tokenusage.ModelUnknown {
-		ctx.SetUserAttribute(tokenusage.CtxKeyModel, model.String())
-	}
 }
 
 // getTokenUsage is an indirection over tokenusage.GetTokenUsage so integration
