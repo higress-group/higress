@@ -591,3 +591,30 @@ func TestBedrockStreamUsesReasoningContentInsteadOfThinkTags(t *testing.T) {
 	assert.Equal(t, "reasoning", response.Choices[0].Delta.ReasoningContent)
 	assert.Nil(t, response.Choices[0].Delta.Content)
 }
+
+func TestBedrockOpenAIThinking(t *testing.T) {
+	p := &bedrockProvider{}
+	p.config.modelMapping = map[string]string{"alias": "global.openai.example"}
+	var req chatCompletionRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"model":"alias","reasoning_effort":"high","tools":[{"type":"function","function":{"name":"foo","parameters":{"type":"object"}}}],"tool_choice":"required"}`), &req))
+	require.NoError(t, p.config.setRequestModel(newMockMultipartHttpContext(), &req))
+	require.Equal(t, "global.openai.example", req.Model)
+	build := func() bedrockTextGenRequest {
+		b, err := p.buildBedrockTextGenerationRequest(&req, nil)
+		require.NoError(t, err)
+		var out bedrockTextGenRequest
+		require.NoError(t, json.Unmarshal(b, &out))
+		return out
+	}
+	out := build()
+	assert.NotContains(t, out.AdditionalModelRequestFields, "thinking")
+	require.NotNil(t, out.ToolConfig)
+	assert.NotNil(t, out.ToolConfig.ToolChoice.Any)
+	req.ClaudeThinking = &claudeThinkingConfig{Type: "adaptive"}
+	assert.NotContains(t, build().AdditionalModelRequestFields, "thinking")
+	p.config.bedrockAdditionalFields = map[string]interface{}{"thinking": "explicit"}
+	assert.Equal(t, "explicit", build().AdditionalModelRequestFields["thinking"])
+	p.config.bedrockAdditionalFields = nil
+	req.Model = "global.anthropic.example"
+	assert.Contains(t, build().AdditionalModelRequestFields, "thinking")
+}
