@@ -1,11 +1,16 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/alibaba/higress/plugins/wasm-go/extensions/ai-proxy/provider"
 	"github.com/alibaba/higress/plugins/wasm-go/extensions/ai-proxy/test"
+	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
+	wasmtest "github.com/higress-group/wasm-go/pkg/test"
+	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
 
@@ -543,4 +548,38 @@ func TestProviderConfig_disableStreamUsageStats_fromJson(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOnHttpRequestHeaderMalformedPath(t *testing.T) {
+	cfg, err := json.Marshal(map[string]interface{}{
+		"provider": map[string]interface{}{
+			"type":      "openai",
+			"apiTokens": []string{"sk-openai-test"},
+		},
+	})
+	require.NoError(t, err)
+
+	wasmtest.RunTest(t, func(t *testing.T) {
+		for _, malformedPath := range []string{"/v1/chat/completions%zz", "/bar%"} {
+			malformedPath := malformedPath
+			t.Run("malformed percent-escape "+malformedPath, func(t *testing.T) {
+				host, status := wasmtest.NewTestHost(cfg)
+				defer host.Reset()
+				require.Equal(t, types.OnPluginStartStatusOK, status)
+
+				action := host.CallOnHttpRequestHeaders([][2]string{
+					{":authority", "example.com"},
+					{":path", malformedPath},
+					{":method", "POST"},
+				})
+				require.Equal(t, types.ActionPause, action)
+
+				response := host.GetLocalResponse()
+				require.NotNil(t, response)
+				require.Equal(t, uint32(http.StatusBadRequest), response.StatusCode)
+				require.Equal(t, "ai-proxy.invalid_path", response.StatusCodeDetail)
+				host.CompleteHttp()
+			})
+		}
+	})
 }
