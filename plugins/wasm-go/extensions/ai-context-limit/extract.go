@@ -28,6 +28,28 @@ type extractResult struct {
 	HasMultimodal bool
 }
 
+// promptFields 保留本次请求已读取的字段，避免重复拷贝原始 JSON。
+type promptFields struct {
+	body           []byte
+	tools          gjson.Result
+	messages       gjson.Result
+	messagesLoaded bool
+}
+
+func readPromptFields(body []byte) promptFields {
+	return promptFields{body: body, tools: gjson.GetBytes(body, "tools")}
+}
+
+func (f *promptFields) getMessages() gjson.Result {
+	// tools 命中 Anthropic 特征时，识别阶段不需要读取 messages。
+	// 即使字段缺失也记住查找结果，避免抽取时再扫一遍。
+	if !f.messagesLoaded {
+		f.messages = gjson.GetBytes(f.body, "messages")
+		f.messagesLoaded = true
+	}
+	return f.messages
+}
+
 // extractPromptText 从请求体抽取所有需要计入 input tokens 的文本。
 //
 // 协议识别策略：通过检测 Anthropic 特有字段（tools[].input_schema、
@@ -38,10 +60,11 @@ type extractResult struct {
 // 多模态降级：非文本二进制内容（image/audio/base64 document）视为多模态，
 // 整个请求放行。
 func extractPromptText(body []byte) extractResult {
-	if hasAnthropicSpecificFields(body) {
-		return extractAnthropicText(body)
+	fields := readPromptFields(body)
+	if fields.hasAnthropicSpecificFields() {
+		return extractAnthropicText(&fields)
 	}
-	return extractOpenAIText(body)
+	return extractOpenAIText(&fields)
 }
 
 // hasAnthropicSpecificFields 保守识别 Anthropic 协议特有字段。
@@ -52,9 +75,9 @@ func extractPromptText(body []byte) extractResult {
 //   - messages[].content[] 中含 type=tool_use/tool_result/thinking/redacted_thinking/document/search_result
 //
 // 不以 content array + type=text 判断（OpenAI 多模态也有此结构）。
-func hasAnthropicSpecificFields(body []byte) bool {
+func (f *promptFields) hasAnthropicSpecificFields() bool {
 	// 检查 tools[]
-	tools := gjson.GetBytes(body, "tools").Array()
+	tools := f.tools.Array()
 	for _, tool := range tools {
 		if tool.Get("input_schema").Exists() {
 			return true
@@ -64,7 +87,7 @@ func hasAnthropicSpecificFields(body []byte) bool {
 		}
 	}
 	// 检查 messages[].content[] 中的 Anthropic 特有 block types
-	messages := gjson.GetBytes(body, "messages").Array()
+	messages := f.getMessages().Array()
 	for _, msg := range messages {
 		content := msg.Get("content")
 		if !content.IsArray() {
@@ -94,12 +117,12 @@ func hasAnthropicSpecificFields(body []byte) bool {
 //   - tools[].function.{name, description, parameters}
 //   - response_format.json_schema.{name, description, schema}
 //   - 顶层 system 字段（兼容将 system prompt 放在顶层的协议）
-func extractOpenAIText(body []byte) extractResult {
+func extractOpenAIText(fields *promptFields) extractResult {
 	var sb strings.Builder
 	result := extractResult{}
 
 	// 1. messages[]
-	messages := gjson.GetBytes(body, "messages").Array()
+	messages := fields.getMessages().Array()
 	for _, msg := range messages {
 		if name := msg.Get("name").String(); name != "" {
 			sb.WriteString(name)
@@ -146,7 +169,7 @@ func extractOpenAIText(body []byte) extractResult {
 	}
 
 	// 2. tools[]
-	tools := gjson.GetBytes(body, "tools").Array()
+	tools := fields.tools.Array()
 	for _, tool := range tools {
 		fn := tool.Get("function")
 		if !fn.Exists() {
@@ -167,7 +190,7 @@ func extractOpenAIText(body []byte) extractResult {
 	}
 
 	// 3. response_format.json_schema（结构化输出 schema 计入 input tokens）
-	jsonSchema := gjson.GetBytes(body, "response_format.json_schema")
+	jsonSchema := gjson.GetBytes(fields.body, "response_format.json_schema")
 	if jsonSchema.Exists() {
 		if name := jsonSchema.Get("name").String(); name != "" {
 			sb.WriteString(name)
@@ -184,7 +207,7 @@ func extractOpenAIText(body []byte) extractResult {
 	}
 
 	// 4. 顶层 system 字段
-	extractTopLevelSystem(body, &sb)
+	extractTopLevelSystem(fields.body, &sb)
 
 	result.Text = sb.String()
 	return result
@@ -210,15 +233,15 @@ func extractOpenAIText(body []byte) extractResult {
 //   - type=document → source.type=text 时计入，其他视为多模态
 //   - type=search_result → title + source + content text blocks
 //   - tools[].name / description / type / input_schema（raw JSON）
-func extractAnthropicText(body []byte) extractResult {
+func extractAnthropicText(fields *promptFields) extractResult {
 	var sb strings.Builder
 	result := extractResult{}
 
 	// 1. system（string 或 text block array）
-	extractTopLevelSystem(body, &sb)
+	extractTopLevelSystem(fields.body, &sb)
 
 	// 2. messages[]
-	messages := gjson.GetBytes(body, "messages").Array()
+	messages := fields.getMessages().Array()
 	for _, msg := range messages {
 		if role := msg.Get("role").String(); role != "" {
 			sb.WriteString(role)
@@ -240,7 +263,7 @@ func extractAnthropicText(body []byte) extractResult {
 	}
 
 	// 3. tools[]
-	tools := gjson.GetBytes(body, "tools").Array()
+	tools := fields.tools.Array()
 	for _, tool := range tools {
 		if tp := tool.Get("type").String(); tp != "" {
 			sb.WriteString(tp)
