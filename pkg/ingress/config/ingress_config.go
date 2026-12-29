@@ -135,7 +135,7 @@ type IngressConfig struct {
 
 	wasmPluginLister extlisterv1.WasmPluginLister
 
-	wasmPlugins map[string]*extensions.WasmPlugin
+	wasmPlugins map[string]config.Config
 
 	http2rpcController http2rpc.Http2RpcController
 
@@ -203,7 +203,7 @@ func NewIngressConfig(localKubeClient kube.Client, xdsUpdater istiomodel.XDSUpda
 		globalGatewayName:        namespace + "/" + common.CreateConvertedName(clusterId.String(), "global"),
 		watchedSecretSet:         sets.New[string](),
 		namespace:                namespace,
-		wasmPlugins:              make(map[string]*extensions.WasmPlugin),
+		wasmPlugins:              make(map[string]config.Config),
 		http2rpcs:                make(map[string]*higressv1.Http2Rpc),
 		commonOptions:            options,
 	}
@@ -965,15 +965,8 @@ func (m *IngressConfig) convertWasmPlugin([]common.WrapperConfig) []config.Confi
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
 	out := make([]config.Config, 0, len(m.wasmPlugins))
-	for name, wasmPlugin := range m.wasmPlugins {
-		out = append(out, config.Config{
-			Meta: config.Meta{
-				GroupVersionKind: gvk.WasmPlugin,
-				Name:             name,
-				Namespace:        m.namespace,
-			},
-			Spec: wasmPlugin,
-		})
+	for _, plugin := range m.wasmPlugins {
+		out = append(out, plugin)
 	}
 	// add wasm plugin from nacos for mcp server
 	if m.RegistryReconciler != nil {
@@ -1441,7 +1434,16 @@ func (m *IngressConfig) AddOrUpdateWasmPlugin(clusterNamespacedName util.Cluster
 	}
 	IngressLog.Debugf("wasmPlugin:%s convert to istioWasmPlugin:%v", clusterNamespacedName.Name, istioWasmPlugin)
 	m.mutex.Lock()
-	m.wasmPlugins[clusterNamespacedName.Name] = istioWasmPlugin
+	// Preserve the CR creation time used to order plugins with equal priority.
+	m.wasmPlugins[clusterNamespacedName.Name] = config.Config{
+		Meta: config.Meta{
+			GroupVersionKind:  gvk.WasmPlugin,
+			Name:              clusterNamespacedName.Name,
+			Namespace:         m.namespace,
+			CreationTimestamp: wasmPlugin.CreationTimestamp.Time,
+		},
+		Spec: istioWasmPlugin,
+	}
 	m.mutex.Unlock()
 }
 
