@@ -16,11 +16,38 @@ package provider
 
 import (
 	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGeminiChatRequestPenalties(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"small fractions", `"presence_penalty":0.5,"frequency_penalty":-0.25,`, `{"presencePenalty":0.5,"frequencyPenalty":-0.25}`},
+		{"larger fractions", `"presence_penalty":1.5,"frequency_penalty":1.25,`, `{"presencePenalty":1.5,"frequencyPenalty":1.25}`},
+		{"integers", `"presence_penalty":1,"frequency_penalty":-1,`, `{"presencePenalty":1,"frequencyPenalty":-1}`},
+		{"zero", `"presence_penalty":0,"frequency_penalty":0,`, `{}`},
+		{"omitted", "", `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &geminiProvider{}
+			body := []byte(`{` + tc.input + `"model":"gemini-pro","messages":[{"role":"user","content":"Hi"}]}`)
+			out, err := provider.TransformRequestBodyHeaders(newMockMultipartHttpContext(), ApiNameChatCompletion, body, http.Header{})
+			require.NoError(t, err)
+			var request struct {
+				GenerationConfig json.RawMessage `json:"generationConfig"`
+			}
+			require.NoError(t, json.Unmarshal(out, &request))
+			require.JSONEq(t, tc.want, string(request.GenerationConfig))
+		})
+	}
+}
 
 func TestGeminiBuildChatCompletionResponseFunctionCalls(t *testing.T) {
 	provider := &geminiProvider{}
