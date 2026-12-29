@@ -1019,6 +1019,14 @@ var outputTokenDetailsProbePaths = []string{
 // this policy a usage-bearing event that omits details would wipe previously
 // recorded details with an empty map.
 func processTokenUsageEvent(ctx wrapper.HttpContext, event []byte) {
+	// Only filter complete events. Keep the SDK's Responses completion handling
+	// and fall back to the JSON path probes for escaped field names.
+	if !bytes.Contains(event, []byte(`"usage`)) &&
+		!bytes.Contains(event, []byte(`"response.completed"`)) &&
+		!bytes.Contains(event, []byte(`\u`)) {
+		return
+	}
+
 	// Snapshot the previously recorded details maps BEFORE the call. The
 	// context layer is the source of truth: ai-statistics only ever writes it
 	// with effective (non-nil) maps.
@@ -1028,11 +1036,11 @@ func processTokenUsageEvent(ctx wrapper.HttpContext, event []byte) {
 	usage := getTokenUsage(ctx, event)
 
 	inputDetails := prevInputDetails
-	if wrapper.GetValueFromBody(event, inputTokenDetailsProbePaths) != nil {
+	if len(usage.InputTokenDetails) > 0 || wrapper.GetValueFromBody(event, inputTokenDetailsProbePaths) != nil {
 		inputDetails = usage.InputTokenDetails
 	}
 	outputDetails := prevOutputDetails
-	if wrapper.GetValueFromBody(event, outputTokenDetailsProbePaths) != nil {
+	if len(usage.OutputTokenDetails) > 0 || wrapper.GetValueFromBody(event, outputTokenDetailsProbePaths) != nil {
 		outputDetails = usage.OutputTokenDetails
 	}
 	// Write the effective maps to BOTH layers, undoing tokenusage's

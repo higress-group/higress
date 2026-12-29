@@ -1594,6 +1594,24 @@ func TestSessionIdExtraction(t *testing.T) {
 	})
 }
 
+func TestStreamingAttributeJSONRoot(t *testing.T) {
+	path := `[@this].#(audio>"").!"[audio]"`
+	for _, raw := range []string{
+		`{"audio":"x"}`,
+		"data: {\"audio\":\"x\"}\n\n",
+		": keepalive\r\nid: 7\r\nevent: delta\r\ndata:{\r\ndata: \"audio\":\"x\"}\r\n\r\n",
+	} {
+		for _, rule := range []string{RuleFirst, RuleReplace, RuleAppend} {
+			require.Equal(t, "[audio]", extractStreamingBodyByJsonPath([]byte(raw), path, rule))
+		}
+	}
+	require.Nil(t, extractStreamingBodyByJsonPath([]byte("id: {\"audio\":\"x\"}\n\ndata: [DONE]\n\n"), path, RuleFirst))
+	event := []byte("data: first\ndata: second")
+	before := string(event)
+	require.Equal(t, "first\nsecond", string(sseJSONData(event)))
+	require.Equal(t, before, string(event))
+}
+
 // TestExtractStreamingBodyByJsonPath 单独测试流式响应 body 的 JSONPath 提取规则
 func TestExtractStreamingBodyByJsonPath(t *testing.T) {
 	t.Run("first skips empty string chunk", func(t *testing.T) {
@@ -3187,20 +3205,58 @@ func TestStreamingFramerResyncIntegration(t *testing.T) {
 	})
 }
 
-func TestStreamingAttributeJSONRoot(t *testing.T) {
-	path := `[@this].#(audio>"").!"[audio]"`
-	for _, raw := range []string{
-		`{"audio":"x"}`,
-		"data: {\"audio\":\"x\"}\n\n",
-		": keepalive\r\nid: 7\r\nevent: delta\r\ndata:{\r\ndata: \"audio\":\"x\"}\r\n\r\n",
-	} {
-		for _, rule := range []string{RuleFirst, RuleReplace, RuleAppend} {
-			require.Equal(t, "[audio]", extractStreamingBodyByJsonPath([]byte(raw), path, rule))
-		}
+type deltaContext struct{ wrapper.HttpContext }
+
+func (deltaContext) GetContext(string) interface{}               { return nil }
+func (deltaContext) GetBoolContext(_ string, fallback bool) bool { return fallback }
+
+func (deltaContext) SetContext(string, interface{})                    {}
+func (deltaContext) SetUserAttribute(string, interface{})              {}
+func (deltaContext) GetUserAttribute(string) interface{}               { return nil }
+func (deltaContext) GetStringContext(_ string, fallback string) string { return fallback }
+
+func BenchmarkUsageDetails(b *testing.B) {
+	event := sseEvent(`{"model":"gpt-4","usage":{"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}`)
+	ctx := deltaContext{}
+	b.ReportAllocs()
+	for b.Loop() {
+		processTokenUsageEvent(ctx, event)
 	}
-	require.Nil(t, extractStreamingBodyByJsonPath([]byte("id: {\"audio\":\"x\"}\n\ndata: [DONE]\n\n"), path, RuleFirst))
-	event := []byte("data: first\ndata: second")
-	before := string(event)
-	require.Equal(t, "first\nsecond", string(sseJSONData(event)))
-	require.Equal(t, before, string(event))
+}
+
+func BenchmarkContentDelta(b *testing.B) {
+	event := sseEvent(`{"choices":[{"delta":{"content":"Hello"}}],"model":"gpt-4"}`)
+	ctx := deltaContext{}
+	b.ReportAllocs()
+	for b.Loop() {
+		processTokenUsageEvent(ctx, event)
+	}
+}
+
+func TestUsageEventSelection(t *testing.T) {
+	original := getTokenUsage
+	defer func() { getTokenUsage = original }()
+	calls := 0
+	getTokenUsage = func(wrapper.HttpContext, []byte) tokenusage.TokenUsage {
+		calls++
+		return tokenusage.TokenUsage{}
+	}
+	for _, tc := range []struct {
+		payload string
+		want    int
+	}{
+		{`{"choices":[{"delta":{"content":"hello"}}]}`, 0},
+		{"[DONE]", 0},
+		{`{"usage":{"prompt_tokens":0}}`, 1},
+		{`{"message":{"usage":{"input_tokens":1}}}`, 1},
+		{`{"usageMetadata":{"promptTokenCount":1}}`, 1},
+		{`{"type":"response.completed"}`, 1},
+		{`{"type":"response.failed","response":{"usage":{"input_tokens":2}}}`, 1},
+		{`{"type":"response.incomplete","response":{"usage":{"output_tokens":4}}}`, 1},
+		{`{"u\u0073age":{"prompt_tokens":1}}`, 1},
+	} {
+		calls = 0
+		processTokenUsageEvent(deltaContext{}, sseEvent(tc.payload))
+		require.Equal(t, tc.want, calls, tc.payload)
+	}
 }
