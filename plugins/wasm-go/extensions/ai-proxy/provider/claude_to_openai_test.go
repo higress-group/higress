@@ -1776,3 +1776,19 @@ func parseClaudeSSEEvents(t *testing.T, raw []byte) []parsedClaudeSSEEvent {
 func stringPtr(value string) *string {
 	return &value
 }
+
+func TestFullyCachedClaudeUsage(t *testing.T) {
+	c := &ClaudeToOpenAIConverter{}
+	usage := `"usage":{"prompt_tokens":12,"completion_tokens":1,"total_tokens":13,"prompt_tokens_details":{"cached_tokens":12}}`
+	body, err := c.ConvertOpenAIResponseToClaude(nil, []byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],`+usage+`}`))
+	require.NoError(t, err)
+	stream, err := c.ConvertOpenAIStreamResponseToClaude(newMapCtx(), []byte("data: "+`{"choices":[{"delta":{"role":"assistant"}}]}`+"\n\ndata: "+`{"choices":[{"finish_reason":"stop"}],`+usage+`}`+"\n\n"), false)
+	require.NoError(t, err)
+	for _, b := range [][]byte{body, stream} {
+		assert.Contains(t, string(b), `"input_tokens":0`)
+		assert.Contains(t, string(b), `"cache_read_input_tokens":12`)
+	}
+	empty, err := json.Marshal(claudeTextGenUsage{})
+	require.NoError(t, err)
+	assert.JSONEq(t, "{}", string(empty))
+}

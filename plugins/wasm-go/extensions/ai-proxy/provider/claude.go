@@ -273,6 +273,19 @@ type claudeTextGenUsage struct {
 	ServiceTier              string `json:"service_tier,omitempty"`
 }
 
+// A fully cached prompt has zero uncached input tokens. Keep this distinct
+// from a response that supplied no usage at all.
+func (u claudeTextGenUsage) MarshalJSON() ([]byte, error) {
+	type plain claudeTextGenUsage
+	if u.InputTokens == 0 && u.CacheReadInputTokens > 0 {
+		return json.Marshal(struct {
+			plain
+			InputTokens int `json:"input_tokens"`
+		}{plain: plain(u)})
+	}
+	return json.Marshal(plain(u))
+}
+
 type claudeTextGenError struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`
