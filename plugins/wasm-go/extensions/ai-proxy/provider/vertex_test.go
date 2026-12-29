@@ -985,3 +985,28 @@ func TestGetNestedString(t *testing.T) {
 	}
 	assert.Equal(t, "", getNestedString(data4, "google", "thought_signature"))
 }
+
+func TestVertexBuildEmbeddingsResponseIndices(t *testing.T) {
+	provider := &vertexProvider{}
+	vertexResp := &vertexEmbeddingResponse{}
+	for _, values := range [][]float64{{0.1, 0.2}, {0.3, 0.4}} {
+		var p vertexPredictions
+		p.Embeddings.Values = values
+		vertexResp.Predictions = append(vertexResp.Predictions, p)
+	}
+	response := provider.buildEmbeddingsResponse(newMockMultipartHttpContext(), vertexResp)
+
+	require.Len(t, response.Data, 2)
+	assert.Equal(t, 0, response.Data[0].Index)
+	assert.Equal(t, 1, response.Data[1].Index)
+	assert.Equal(t, []float64{0.1, 0.2}, response.Data[0].Embedding)
+	assert.Equal(t, []float64{0.3, 0.4}, response.Data[1].Embedding)
+
+	single := &vertexEmbeddingResponse{}
+	var p vertexPredictions
+	p.Embeddings.Values = []float64{0.5}
+	single.Predictions = append(single.Predictions, p)
+	response = provider.buildEmbeddingsResponse(newMockMultipartHttpContext(), single)
+	require.Len(t, response.Data, 1)
+	assert.Equal(t, 0, response.Data[0].Index)
+}

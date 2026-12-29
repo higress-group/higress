@@ -175,3 +175,25 @@ func TestGeminiTransformResponseBodyFunctionCall(t *testing.T) {
 	assert.Equal(t, 5, response.Usage.CompletionTokens)
 	assert.Equal(t, 15, response.Usage.TotalTokens)
 }
+
+func TestGeminiBuildEmbeddingsResponseIndices(t *testing.T) {
+	provider := &geminiProvider{}
+	response := provider.buildEmbeddingsResponse(newMockMultipartHttpContext(), &geminiEmbeddingResponse{
+		Embeddings: []geminiEmbeddingData{
+			{Values: []float64{0.1, 0.2}},
+			{Values: []float64{0.3, 0.4}},
+		},
+	})
+
+	require.Len(t, response.Data, 2)
+	assert.Equal(t, 0, response.Data[0].Index)
+	assert.Equal(t, 1, response.Data[1].Index)
+	assert.Equal(t, []float64{0.1, 0.2}, response.Data[0].Embedding)
+	assert.Equal(t, []float64{0.3, 0.4}, response.Data[1].Embedding)
+
+	single := provider.buildEmbeddingsResponse(newMockMultipartHttpContext(), &geminiEmbeddingResponse{
+		Embeddings: []geminiEmbeddingData{{Values: []float64{0.5}}},
+	})
+	require.Len(t, single.Data, 1)
+	assert.Equal(t, 0, single.Data[0].Index)
+}

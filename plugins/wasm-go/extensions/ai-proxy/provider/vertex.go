@@ -912,10 +912,10 @@ func (v *vertexProvider) buildEmbeddingsResponse(ctx wrapper.HttpContext, vertex
 		Model:  ctx.GetStringContext(ctxKeyFinalRequestModel, ""),
 	}
 	totalTokens := 0
-	for _, item := range vertexResp.Predictions {
+	for i, item := range vertexResp.Predictions {
 		response.Data = append(response.Data, embedding{
 			Object:    `embedding`,
-			Index:     0,
+			Index:     i,
 			Embedding: item.Embeddings.Values,
 		})
 		if item.Embeddings.Statistics != nil {
