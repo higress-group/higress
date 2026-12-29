@@ -2625,6 +2625,41 @@ func TestStreamingIntactUsageEventParity(t *testing.T) {
 	})
 }
 
+func TestStreamMetadataWithoutUsage(t *testing.T) {
+	test.RunTest(t, func(t *testing.T) {
+		for _, tc := range []struct{ name, payload string }{
+			{"chat", `{"id":"abc","model":"actual"}`},
+			{"responses", `{"response":{"id":"abc","model":"actual"}}`},
+			{"claude", `{"message":{"id":"abc","model":"actual"}}`},
+			{"gemini", `{"responseId":"abc","modelVersion":"actual"}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				host := setupStreamingHost(t, emptyAttributesConfig)
+				defer host.Reset()
+				event := sseEvent(tc.payload)
+				split := strings.Index(string(event), "abc") + 1
+				deliverStreamChunks(t, host, event[:split], event[split:], sseEvent("[DONE]"))
+				attrs := getAILogAttributes(t, host)
+				require.Equal(t, "abc", attrs[ChatID])
+				require.Equal(t, "actual", attrs[tokenusage.CtxKeyModel])
+				assertNoTokenAttrs(t, attrs)
+				host.CompleteHttp()
+			})
+		}
+	})
+}
+func TestStreamMetadataTail(t *testing.T) {
+	test.RunTest(t, func(t *testing.T) {
+		host := setupStreamingHost(t, json.RawMessage(`{"disable_openai_usage":true}`))
+		defer host.Reset()
+		deliverStreamChunks(t, host, []byte(`data: {"id":"tail","model":"actual"}`))
+		attrs := getAILogAttributes(t, host)
+		require.Equal(t, "tail", attrs[ChatID])
+		require.NotContains(t, attrs, tokenusage.CtxKeyModel)
+		host.CompleteHttp()
+	})
+}
+
 // TestStreamingSplitUsageEventRecovery covers T-02, T-03, T-17 and T-23: a
 // usage event split across host callbacks at arbitrary byte boundaries is
 // reassembled by the framer and recovers exactly the same tokens as intact
