@@ -341,13 +341,25 @@ func processSSEMessage(ctx wrapper.HttpContext, config PluginConfig, sseMessage 
 		}
 		// skip the prefix "data:"
 		bodyJson := message[5:]
-		if gjson.Get(bodyJson, config.AnswerStreamValueFrom.ResponseBody).Exists() {
+		// Detect tool_calls before treating delta.content as answer text. The
+		// OpenAI streaming shape is choices.0.delta.tool_calls; keep the older
+		// choices.0.delta.content.tool_calls path for compatibility.
+		if gjson.Get(bodyJson, "choices.0.delta.tool_calls").Exists() ||
+			gjson.Get(bodyJson, "choices.0.delta.content.tool_calls").Exists() {
+			ctx.SetContext(ToolCallsContextKey, struct{}{})
+			continue
+		}
+		contentResult := gjson.Get(bodyJson, config.AnswerStreamValueFrom.ResponseBody)
+		// Only accumulate string deltas; object/array content is not chat text.
+		// Keep TrimQuote(...Raw) so JSON escapes stay escaped in stored history
+		// (same representation as main before this fix).
+		if contentResult.Exists() && contentResult.Type == gjson.String {
 			tempContentI := ctx.GetContext(AnswerContentContextKey)
 			if tempContentI == nil {
-				content = TrimQuote(gjson.Get(bodyJson, config.AnswerStreamValueFrom.ResponseBody).Raw)
+				content = TrimQuote(contentResult.Raw)
 				ctx.SetContext(AnswerContentContextKey, content)
 			} else {
-				append := TrimQuote(gjson.Get(bodyJson, config.AnswerStreamValueFrom.ResponseBody).Raw)
+				append := TrimQuote(contentResult.Raw)
 				prevContent, ok := tempContentI.(string)
 				if !ok {
 					log.Errorf("answer content in context has unexpected type %T, reset answer content", tempContentI)
@@ -355,9 +367,6 @@ func processSSEMessage(ctx wrapper.HttpContext, config PluginConfig, sseMessage 
 				content = prevContent + append
 				ctx.SetContext(AnswerContentContextKey, content)
 			}
-		} else if gjson.Get(bodyJson, "choices.0.delta.content.tool_calls").Exists() {
-			// TODO: compatible with other providers
-			ctx.SetContext(ToolCallsContextKey, struct{}{})
 		}
 		log.Debugf("unknown message:%s", bodyJson)
 	}
@@ -450,9 +459,12 @@ func onHttpStreamResponseBody(ctx wrapper.HttpContext, config PluginConfig, chun
 			return chunk
 		}
 	} else {
+		// End-of-stream does not guarantee a trailing "\n\n", and the final
+		// callback may be empty while PartialMessageContextKey still holds an
+		// unterminated residual from a prior callback. Flush that residual too.
+		var lastMessage []byte
+		partialMessageI := ctx.GetContext(PartialMessageContextKey)
 		if len(chunk) > 0 {
-			var lastMessage []byte
-			partialMessageI := ctx.GetContext(PartialMessageContextKey)
 			if partialMessageI != nil {
 				pm, ok := partialMessageI.([]byte)
 				if !ok {
@@ -463,14 +475,31 @@ func onHttpStreamResponseBody(ctx wrapper.HttpContext, config PluginConfig, chun
 			} else {
 				lastMessage = chunk
 			}
-			if !strings.HasSuffix(string(lastMessage), "\n\n") {
-				log.Warnf("invalid lastMessage:%s", lastMessage)
+		} else if partialMessageI != nil {
+			pm, ok := partialMessageI.([]byte)
+			if !ok {
+				log.Errorf("partial message in context has unexpected type %T, skip parsing last message", partialMessageI)
 				return chunk
 			}
-			// remove the last \n\n
-			lastMessage = lastMessage[:len(lastMessage)-2]
+			lastMessage = pm
+		}
+		if len(lastMessage) > 0 {
+			if strings.HasSuffix(string(lastMessage), "\n\n") {
+				lastMessage = lastMessage[:len(lastMessage)-2]
+			} else {
+				log.Warnf("incomplete SSE delimiter on end-of-stream, flushing residual lastMessage:%s", lastMessage)
+			}
+			ctx.SetContext(PartialMessageContextKey, nil)
 			value = processSSEMessage(ctx, config, string(lastMessage), log)
-		} else {
+			// processSSEMessage may set ToolCallsContextKey only after the
+			// function-entry guard has already passed. Re-check before save so a
+			// trailing tool_calls residual without "\n\n" is not persisted as a
+			// normal assistant answer (#5468 review).
+			if ctx.GetContext(ToolCallsContextKey) != nil {
+				return chunk
+			}
+		}
+		if value == "" {
 			tempContentI := ctx.GetContext(AnswerContentContextKey)
 			if tempContentI == nil {
 				return chunk
@@ -482,6 +511,9 @@ func onHttpStreamResponseBody(ctx wrapper.HttpContext, config PluginConfig, chun
 				return chunk
 			}
 		}
+	}
+	if ctx.GetContext(ToolCallsContextKey) != nil {
+		return chunk
 	}
 	saveChatHistory(ctx, config, questionI, value, log)
 	return chunk
