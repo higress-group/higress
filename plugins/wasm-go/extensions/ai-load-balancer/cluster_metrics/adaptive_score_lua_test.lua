@@ -1,6 +1,7 @@
 -- Mock Redis environment for AdaptiveScore global in-flight Lua.
 local redis_data = {
     hset = {},
+    kv = {},
     ttl = {}
 }
 
@@ -18,15 +19,29 @@ local redis = {
         elseif cmd == "EXPIRE" then
             local key, ttl = args[1], tonumber(args[2])
             redis_data.ttl[key] = ttl
+        elseif cmd == "GET" then
+            return redis_data.kv[args[1]]
+        elseif cmd == "SET" then
+            redis_data.kv[args[1]] = args[2]
+        elseif cmd == "DEL" then
+            redis_data.kv[args[1]] = nil
         end
     end
 }
 
-local function run_adaptive_score_global_inflight(KEYS)
+local function run_adaptive_score_global_inflight(KEYS, ARGV)
+    ARGV = ARGV or {"pending-default", 600}
     local seed = tonumber(KEYS[1])
     local hset_key = KEYS[2]
     local service_count = tonumber(KEYS[3])
     local ttl = tonumber(KEYS[4])
+    local pending_key = ARGV[1]
+
+    -- The stream already ended and cancelled this selection.
+    if redis.call("GET", pending_key) == "cancelled" then
+        redis.call("DEL", pending_key)
+        return {}
+    end
 
     math.randomseed(seed)
 
@@ -59,6 +74,7 @@ local function run_adaptive_score_global_inflight(KEYS)
     end
 
     redis.call("HINCRBY", hset_key, selected, 1)
+    redis.call("SET", pending_key, "selected:" .. selected, "EX", ARGV[2])
     if ttl > 0 then
         redis.call("EXPIRE", hset_key, ttl)
     end
@@ -108,5 +124,16 @@ result = run_adaptive_score_global_inflight({
 })
 assert_equal("selected service with missing counts", result[1], "svc-a")
 assert_equal("new selected count", redis_data.hset["svc-a"], "1")
+
+-- The script records its choice, and a cancelled selection picks nothing.
+redis_data.hset = {}
+local pending_keys = {1000000, redis_key, 1, 1800, "svc-a", 5}
+run_adaptive_score_global_inflight(pending_keys, {"p1", 600})
+assert_equal("recorded choice", redis_data.kv["p1"], "selected:svc-a")
+redis_data.kv["p2"] = "cancelled"
+result = run_adaptive_score_global_inflight(pending_keys, {"p2", 600})
+assert_equal("cancelled selection returns nothing", #result, 0)
+assert_equal("cancelled selection is not counted", redis_data.hset["svc-a"], "1")
+assert_equal("cancellation is consumed", redis_data.kv["p2"], nil)
 
 print("AdaptiveScore global in-flight Lua tests passed.")

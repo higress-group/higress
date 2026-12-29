@@ -1,8 +1,11 @@
 package global_least_request
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
+	"github.com/alibaba/higress/plugins/wasm-go/extensions/ai-load-balancer/internal/redistest"
 	"github.com/alibaba/higress/plugins/wasm-go/extensions/ai-load-balancer/utils"
 	"github.com/higress-group/wasm-go/pkg/wrapper"
 	"github.com/tidwall/resp"
@@ -90,5 +93,60 @@ func TestEmptyReplyCompensatesNothing(t *testing.T) {
 
 	if len(client.calls) != 0 {
 		t.Fatalf("expected no compensation when the reply names no host, got %+v", client.calls)
+	}
+}
+
+const (
+	testRoute   = "route-a"
+	testCluster = "cluster-a"
+)
+
+var testHosts = []string{"10.0.0.1:80", "10.0.0.2:80"}
+
+// TestStreamDoneReleasesPendingSelection checks that the request counters sum
+// to 0 after every stream ended, in every order of the script, its reply and the
+// end of the stream.
+func TestStreamDoneReleasesPendingSelection(t *testing.T) {
+	const requests = 10
+	for name, leg := range redistest.Legs {
+		t.Run(name, func(t *testing.T) {
+			redis := redistest.New(t)
+			redis.Use(leg)
+			lb := GlobalLeastRequestLoadBalancer{redisClient: redis}
+			counterKey := fmt.Sprintf(RedisKeyFormat, testRoute, testCluster)
+			for i := 0; i < requests; i++ {
+				ctx := redistest.NewContext()
+				ctx.SetContext("routeName", testRoute)
+				ctx.SetContext("clusterName", testCluster)
+				keys := []interface{}{
+					time.Now().UnixMicro(),
+					counterKey,
+					fmt.Sprintf(RedisLastCleanKeyFormat, testRoute, testCluster),
+					3600,
+					testHosts[0],
+					len(testHosts),
+					"0",
+					testHosts[0],
+					testHosts[1],
+				}
+				if err := utils.EvalSelection(ctx, redis, RedisLua, counterKey, keys, nil, func(reply resp.Value) {
+					if host := compensationHostFromReply(reply.Array()); host != "" {
+						ctx.SetContext("host_selected", host)
+					} else {
+						ctx.SetContext("error", true)
+					}
+				}); err != nil {
+					t.Fatalf("eval: %v", err)
+				}
+				lb.HandleHttpStreamDone(ctx)
+				redis.AfterStreamDone()
+			}
+			if sum := redis.Sum(counterKey); sum != 0 {
+				t.Fatalf("request counters must sum to 0 after every stream ended, got %d", sum)
+			}
+			if keys := redis.PendingKeys(); len(keys) != 0 {
+				t.Fatalf("pending selection keys left in Redis: %v", keys)
+			}
+		})
 	}
 }

@@ -25,6 +25,13 @@ local clean_interval = tonumber(KEYS[4])
 local current_target = KEYS[5]
 local healthy_count = tonumber(KEYS[6])
 local enable_detail_log = KEYS[7]
+local pending_key = ARGV[1]
+
+-- The stream already ended and cancelled this selection.
+if redis.call("GET", pending_key) == "cancelled" then
+    redis.call("DEL", pending_key)
+    return {}
+end
 
 math.randomseed(seed)
 
@@ -53,6 +60,7 @@ for i = 8, 8 + healthy_count - 1 do
 end
 
 redis.call("HINCRBY", hset_key, current_target, 1)
+redis.call("SET", pending_key, "selected:" .. current_target, "EX", ARGV[2])
 local new_count = redis.call("HGET", hset_key, current_target)
 
 -- Collect host counts for logging
@@ -209,7 +217,8 @@ func (lb GlobalLeastRequestLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpC
 		}
 	}
 
-	err = lb.redisClient.Eval(RedisLua, len(keys), keys, []interface{}{}, func(response resp.Value) {
+	counterKey := fmt.Sprintf(RedisKeyFormat, routeName, clusterName)
+	err = utils.EvalSelection(ctx, lb.redisClient, RedisLua, counterKey, keys, nil, func(response resp.Value) {
 		if err := response.Error(); err != nil {
 			log.Errorf("HGetAll failed: %+v", err)
 			ctx.SetContext("error", true)
@@ -222,8 +231,11 @@ func (lb GlobalLeastRequestLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpC
 			log.Errorf("redis eval lua result format error, expect at least [host, count], got: %+v", valArray)
 			// The script has already incremented the host it returns as the first
 			// element, and the request is abandoned here, so put that increment back.
-			if compErr := utils.CompensateCounter(lb.redisClient, hsetKey, compensationHostFromReply(valArray)); compErr != nil {
-				log.Errorf("cannot compensate the request counter after a malformed eval reply: %v", compErr)
+			// If the reply names no host, HandleHttpStreamDone releases the selection.
+			if host := compensationHostFromReply(valArray); host != "" {
+				if compErr := utils.CompensateCounter(lb.redisClient, hsetKey, host); compErr != nil {
+					log.Errorf("cannot compensate the request counter after a malformed eval reply: %v", compErr)
+				}
 			}
 			ctx.SetContext("error", true)
 			proxywasm.ResumeHttpRequest()
@@ -293,10 +305,13 @@ func (lb GlobalLeastRequestLoadBalancer) HandleHttpResponseBody(ctx wrapper.Http
 }
 
 func (lb GlobalLeastRequestLoadBalancer) HandleHttpStreamDone(ctx wrapper.HttpContext) {
+	routeName, _ := ctx.GetContext("routeName").(string)
+	clusterName, _ := ctx.GetContext("clusterName").(string)
+	if utils.ReleasePendingSelection(ctx, lb.redisClient, fmt.Sprintf(RedisKeyFormat, routeName, clusterName)) {
+		return
+	}
 	isErr, _ := ctx.GetContext("error").(bool)
 	if !isErr {
-		routeName, _ := ctx.GetContext("routeName").(string)
-		clusterName, _ := ctx.GetContext("clusterName").(string)
 		host_selected, _ := ctx.GetContext("host_selected").(string)
 		if host_selected == "" {
 			log.Errorf("get host_selected failed")

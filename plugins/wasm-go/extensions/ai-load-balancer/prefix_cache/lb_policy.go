@@ -89,9 +89,16 @@ local current_key = ""
 local ttl = KEYS[1]
 local hset_key = KEYS[2]
 local default_target = KEYS[3]
+local pending_key = ARGV[1]
 
--- find longest prefix
-local index = 1
+-- The stream already ended and cancelled this selection.
+if redis.call("GET", pending_key) == "cancelled" then
+    redis.call("DEL", pending_key)
+    return ""
+end
+
+-- find longest prefix, ARGV[3] onwards
+local index = 3
 while index <= #ARGV do
     if current_key == "" then
         current_key = ARGV[index]
@@ -99,11 +106,11 @@ while index <= #ARGV do
         current_key = hex_xor(current_key, ARGV[index])
     end
     if redis.call("EXISTS", current_key) == 1 then
-        key = current_key
-        local tmp_target = redis.call("GET", key)
+        local tmp_target = redis.call("GET", current_key)
 		if not is_healthy(tmp_target) then
 			break
 		end
+        key = current_key
 		target = tmp_target
         -- update ttl for exist keys
         redis.call("EXPIRE", key, ttl)
@@ -116,27 +123,23 @@ end
 
 -- global least request
 if target == "" then
-	index = 1
-	local current_count = 0
+	index = 3
 	target = default_target
-	if redis.call('HEXISTS', hset_key, target) == 1 then
-		current_count = redis.call('HGET', hset_key, target)
-		for i = 4, #KEYS do
-			if redis.call('HEXISTS', hset_key, KEYS[i]) == 1 then
-				local count = redis.call('HGET', hset_key, KEYS[i])
-				if tonumber(count) < tonumber(current_count) then
-					target = KEYS[i]
-					current_count = count
-				elseif count == current_count and randomBool() then
-					target = KEYS[i]
-				end
-			end
+	local current_count = tonumber(redis.call('HGET', hset_key, target)) or 0
+	for i = 4, #KEYS do
+		local count = tonumber(redis.call('HGET', hset_key, KEYS[i])) or 0
+		if count < current_count then
+			target = KEYS[i]
+			current_count = count
+		elseif count == current_count and randomBool() then
+			target = KEYS[i]
 		end
 	end
 end
 
 -- update request count
 redis.call("HINCRBY", hset_key, target, 1)
+redis.call("SET", pending_key, "selected:" .. target, "EX", ARGV[2])
 
 -- add tree-path
 while index <= #ARGV do
@@ -245,11 +248,12 @@ func (lb PrefixCacheLoadBalancer) HandleHttpRequestBody(ctx wrapper.HttpContext,
 	if len(params) == 0 {
 		return types.ActionContinue
 	}
-	keys := []interface{}{lb.redisKeyTTL, fmt.Sprintf(RedisKeyFormat, routeName, clusterName), defaultHost}
+	counterKey := fmt.Sprintf(RedisKeyFormat, routeName, clusterName)
+	keys := []interface{}{lb.redisKeyTTL, counterKey, defaultHost}
 	for _, v := range healthyHosts {
 		keys = append(keys, v)
 	}
-	err = lb.redisClient.Eval(RedisLua, len(keys), keys, params, func(response resp.Value) {
+	err = utils.EvalSelection(ctx, lb.redisClient, RedisLua, counterKey, keys, params, func(response resp.Value) {
 		defer proxywasm.ResumeHttpRequest()
 		if err := response.Error(); err != nil {
 			ctx.SetContext("error", true)
@@ -289,10 +293,13 @@ func (lb PrefixCacheLoadBalancer) HandleHttpResponseBody(ctx wrapper.HttpContext
 }
 
 func (lb PrefixCacheLoadBalancer) HandleHttpStreamDone(ctx wrapper.HttpContext) {
+	routeName, _ := ctx.GetContext("routeName").(string)
+	clusterName, _ := ctx.GetContext("clusterName").(string)
+	if utils.ReleasePendingSelection(ctx, lb.redisClient, fmt.Sprintf(RedisKeyFormat, routeName, clusterName)) {
+		return
+	}
 	isErr, _ := ctx.GetContext("error").(bool)
 	if !isErr {
-		routeName, _ := ctx.GetContext("routeName").(string)
-		clusterName, _ := ctx.GetContext("clusterName").(string)
 		host_selected, _ := ctx.GetContext("host_selected").(string)
 		if host_selected == "" {
 			log.Errorf("get host_selected failed")

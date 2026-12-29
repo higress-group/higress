@@ -584,6 +584,10 @@ func (f *fakeGlobalInflightRedis) Eval(script string, numkeys int, keys, args []
 	return nil
 }
 
+func (f *fakeGlobalInflightRedis) Del(key string, callback wrapper.RedisResponseCallback) error {
+	return nil
+}
+
 func (f *fakeGlobalInflightRedis) HIncrBy(key, field string, delta int, callback wrapper.RedisResponseCallback) error {
 	f.hIncrByKey = key
 	f.hIncrByField = field
