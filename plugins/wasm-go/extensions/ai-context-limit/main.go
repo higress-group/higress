@@ -93,13 +93,13 @@ func onHttpRequestHeaders(ctx wrapper.HttpContext, cfg Config) types.Action {
 //  3. token 计数 → ×buffer_ratio → 与阈值比较
 //  4. 超阈值 → 发送 local response，OpenAI 风格错误体
 //
-// 各阶段统一 info 级耗时日志（[aicl]）方便 grep 与基准对照。
+// 收包和抽取耗时写 debug，token 统计和判定依据保留在 info。
 func onHttpRequestBody(ctx wrapper.HttpContext, cfg Config, body []byte) types.Action {
 	if !cfg.IsEnabled() {
 		return types.ActionContinue
 	}
 	bodyBytes := len(body)
-	log.Infof("[aicl] body_received bytes=%d", bodyBytes)
+	log.Debugf("[aicl] body_received bytes=%d", bodyBytes)
 
 	if encoder == nil {
 		log.Errorf("[aicl] token encoder not initialized, skip token counting")
@@ -109,7 +109,7 @@ func onHttpRequestBody(ctx wrapper.HttpContext, cfg Config, body []byte) types.A
 	t0 := time.Now()
 	result := extractPromptText(body)
 	extractMs := time.Since(t0).Milliseconds()
-	log.Infof("[aicl] extract_done bytes=%d text_bytes=%d multimodal=%v elapsed_ms=%d",
+	log.Debugf("[aicl] extract_done bytes=%d text_bytes=%d multimodal=%v elapsed_ms=%d",
 		bodyBytes, len(result.Text), result.HasMultimodal, extractMs)
 
 	if result.HasMultimodal {
