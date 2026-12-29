@@ -143,6 +143,9 @@ func onHttpRequestBody(ctx wrapper.HttpContext, c config.PluginConfig, body []by
 
 	if err := CheckCacheForKey(key, ctx, c, log, stream, true); err != nil {
 		log.Errorf("[onHttpRequestBody] check cache for key: %s failed, error: %v", key, err)
+		// Headers already returned HeaderStopIteration; sync Get failure never
+		// reaches the Redis callback Resume path, so resume here or the request hangs.
+		_ = proxywasm.ResumeHttpRequest()
 		return types.ActionContinue
 	}
 

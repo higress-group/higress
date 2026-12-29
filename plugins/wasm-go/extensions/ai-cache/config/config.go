@@ -197,6 +197,12 @@ func (c *PluginConfig) GetCacheProvider() cache.Provider {
 	return c.cacheProvider
 }
 
+// SetCacheProvider replaces the cache provider. Intended for tests that need to
+// inject a provider whose Get fails synchronously.
+func (c *PluginConfig) SetCacheProvider(provider cache.Provider) {
+	c.cacheProvider = provider
+}
+
 func convertLegacyMapFields(c *PluginConfig, json gjson.Result, log log.Log) {
 	keyMap := map[string]string{
 		"cacheKeyFrom.requestBody":         "cacheKeyFrom",
