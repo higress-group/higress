@@ -1369,6 +1369,33 @@ func getBuiltinAttributeFallback(ctx wrapper.HttpContext, config AIStatisticsCon
 	return nil
 }
 
+// sseJSONData extracts data fields from one LF-normalized event. A single
+// line borrows the input; cap its capacity so a second line cannot overwrite it.
+func sseJSONData(event []byte) []byte {
+	trimmed := bytes.TrimSpace(event)
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+		return trimmed
+	}
+	var data []byte
+	for line := range bytes.SplitSeq(event, []byte("\n")) {
+		value, ok := bytes.CutPrefix(line, []byte("data:"))
+		if !ok {
+			if !bytes.Equal(line, []byte("data")) {
+				continue
+			}
+			value = line[:0]
+		}
+		value = bytes.TrimPrefix(value, []byte(" "))
+		if data == nil {
+			data = value[:len(value):len(value)]
+		} else {
+			data = append(data, '\n')
+			data = append(data, value...)
+		}
+	}
+	return data
+}
+
 // extractStreamingBodyByJsonPath 从 SSE 流式响应中按 jsonPath 提取属性值。
 // 入参 data 允许包含一个或多个已经拼接的 SSE chunk，jsonPath 使用 gjson 语法，rule 决定多 chunk 场景下取首个、覆盖或拼接。
 // 返回值为提取到的业务值；当规则为 first/replace 时，仅把路径存在且非空的 chunk 视为有效 chunk，避免首个空字符串覆盖后续真实值。
@@ -1378,7 +1405,7 @@ func extractStreamingBodyByJsonPath(data []byte, jsonPath string, rule string) i
 	var value interface{}
 	if rule == RuleFirst {
 		for _, chunk := range chunks {
-			jsonObj := gjson.GetBytes(chunk, jsonPath)
+			jsonObj := gjson.GetBytes(sseJSONData(chunk), jsonPath)
 			// 流式响应中首个 chunk 可能携带空 model/payload，first 语义应取首个非空有效值。
 			if isNonEmptyJSONValue(jsonObj) {
 				value = jsonObj.Value()
@@ -1387,7 +1414,7 @@ func extractStreamingBodyByJsonPath(data []byte, jsonPath string, rule string) i
 		}
 	} else if rule == RuleReplace {
 		for _, chunk := range chunks {
-			jsonObj := gjson.GetBytes(chunk, jsonPath)
+			jsonObj := gjson.GetBytes(sseJSONData(chunk), jsonPath)
 			// replace 语义取最后一个非空有效值，防止后续空值把已提取的业务值清空。
 			if isNonEmptyJSONValue(jsonObj) {
 				value = jsonObj.Value()
@@ -1397,7 +1424,7 @@ func extractStreamingBodyByJsonPath(data []byte, jsonPath string, rule string) i
 		// extract llm response
 		var strValue string
 		for _, chunk := range chunks {
-			jsonObj := gjson.GetBytes(chunk, jsonPath)
+			jsonObj := gjson.GetBytes(sseJSONData(chunk), jsonPath)
 			if jsonObj.Exists() {
 				strValue += jsonObj.String()
 			}

@@ -3186,3 +3186,21 @@ func TestStreamingFramerResyncIntegration(t *testing.T) {
 		})
 	})
 }
+
+func TestStreamingAttributeJSONRoot(t *testing.T) {
+	path := `[@this].#(audio>"").!"[audio]"`
+	for _, raw := range []string{
+		`{"audio":"x"}`,
+		"data: {\"audio\":\"x\"}\n\n",
+		": keepalive\r\nid: 7\r\nevent: delta\r\ndata:{\r\ndata: \"audio\":\"x\"}\r\n\r\n",
+	} {
+		for _, rule := range []string{RuleFirst, RuleReplace, RuleAppend} {
+			require.Equal(t, "[audio]", extractStreamingBodyByJsonPath([]byte(raw), path, rule))
+		}
+	}
+	require.Nil(t, extractStreamingBodyByJsonPath([]byte("id: {\"audio\":\"x\"}\n\ndata: [DONE]\n\n"), path, RuleFirst))
+	event := []byte("data: first\ndata: second")
+	before := string(event)
+	require.Equal(t, "first\nsecond", string(sseJSONData(event)))
+	require.Equal(t, before, string(event))
+}
