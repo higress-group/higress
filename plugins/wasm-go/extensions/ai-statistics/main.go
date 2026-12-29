@@ -889,15 +889,6 @@ func onHttpStreamingBody(ctx wrapper.HttpContext, config AIStatisticsConfig, dat
 	}
 
 	ctx.SetUserAttribute(ResponseType, "stream")
-	if chatID := wrapper.GetValueFromBody(data, []string{
-		"id",
-		"response.id",
-		"responseId", // Gemini generateContent
-		"message.id", // anthropic/claude messages
-	}); chatID != nil {
-		ctx.SetUserAttribute(ChatID, chatID.String())
-	}
-
 	// Get requestStartTime from http context
 	requestStartTime, ok := ctx.GetContext(StatisticsRequestStartTime).(int64)
 	if !ok {
@@ -915,8 +906,7 @@ func onHttpStreamingBody(ctx wrapper.HttpContext, config AIStatisticsConfig, dat
 	// Frame the raw callback bytes into complete SSE events: one callback is an
 	// arbitrary byte chunk, not a complete event. Token usage and stream-error
 	// detection consume the reassembled complete events, so values split across
-	// host callbacks are recovered exactly as if delivered intact. ChatID
-	// extraction stays on raw data, and tool-call extraction / full-body
+	// host callbacks are recovered exactly as if delivered intact. Tool-call extraction / full-body
 	// JSONPath stay on the end-of-stream accumulated-body path below.
 	framer, ok := ctx.GetContext(ctxKeySseFramer).(*sseFramer)
 	if !ok || framer == nil {
@@ -924,7 +914,7 @@ func onHttpStreamingBody(ctx wrapper.HttpContext, config AIStatisticsConfig, dat
 		ctx.SetContext(ctxKeySseFramer, framer)
 	}
 	for _, event := range framer.frameCallback(data) {
-		// Set information about this request
+		recordStreamMetadata(ctx, event, config.disableOpenaiUsage)
 		if !config.disableOpenaiUsage {
 			processTokenUsageEvent(ctx, event)
 		}
@@ -940,6 +930,14 @@ func onHttpStreamingBody(ctx wrapper.HttpContext, config AIStatisticsConfig, dat
 
 	// If the end of the stream is reached, record metrics/logs/spans.
 	if endOfStream {
+		// Keep metadata from a final JSON event even when its blank line is
+		// missing. Never count an unterminated event as usage.
+		if len(framer.tail) > 0 {
+			payload := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(framer.tail), []byte("data:")))
+			if json.Valid(payload) {
+				recordStreamMetadata(ctx, payload, config.disableOpenaiUsage)
+			}
+		}
 		// An unterminated tail is not recoverable and is discarded here. If the
 		// incomplete suffix ever overflowed the cap, the framer entered RESYNC
 		// and counted it; summarize the diagnostic once per request.
@@ -972,6 +970,24 @@ func onHttpStreamingBody(ctx wrapper.HttpContext, config AIStatisticsConfig, dat
 		writeMetric(ctx, config, bodyForMetric)
 	}
 	return ret
+}
+
+// Observe a complete event rather than a callback that may split the ID.
+func recordStreamMetadata(ctx wrapper.HttpContext, event []byte, disableUsage bool) {
+	if id := wrapper.GetValueFromBody(event, []string{"id", "response.id", "responseId", "message.id"}); id != nil && id.String() != "" {
+		ctx.SetUserAttribute(ChatID, id.String())
+	}
+	// Respect explicit model attributes and the existing usage opt-out.
+	if disableUsage || ctx.GetUserAttribute(tokenusage.CtxKeyModel) != nil {
+		return
+	}
+	model := wrapper.GetValueFromBody(event, []string{
+		tokenusage.ModelPathOpenAIChatCompletions, tokenusage.ModelPathOpenAIResponses,
+		tokenusage.ModelPathAnthropicMessages, tokenusage.ModelPathGeminiGenerateContent,
+	})
+	if model != nil && model.Type == gjson.String && model.String() != "" && model.String() != tokenusage.ModelUnknown {
+		ctx.SetUserAttribute(tokenusage.CtxKeyModel, model.String())
+	}
 }
 
 // getTokenUsage is an indirection over tokenusage.GetTokenUsage so integration
