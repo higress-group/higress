@@ -32,3 +32,15 @@ func TestUnchangedRequest(t *testing.T) {
 		require.Equal(t, "system", gjson.GetBytes(out, "messages.0.role").String())
 	}
 }
+
+func TestDeveloperRolePrecheck(t *testing.T) {
+	for _, s := range []string{`{"messages":[{"role":"user","content":"developer"}]}`, `{"tools":[{"function":{"name":"developer"}}]}`} {
+		require.False(t, mayHaveDeveloperRole([]byte(s)))
+	}
+	for _, key := range []string{`"role"`, `"Role"`, `"r\u006fle"`} {
+		b := []byte(`{"messages":[{"content":"developer","role":"user"},{` + key + ` :  "developer","content":"hi"}]}`)
+		out, err := convertDeveloperRoleToSystem(b)
+		require.NoError(t, err)
+		require.Equal(t, "system", gjson.GetBytes(out, "messages.1.role").String())
+	}
+}

@@ -1104,11 +1104,34 @@ func isDeveloperRoleSupported(providerType string) bool {
 	return developerRoleSupportedProviders[providerType]
 }
 
+// Keep the decoder for escaped keys or values. For literal values check
+// the preceding key, so a tool name or message text won't trigger a full decode.
+func mayHaveDeveloperRole(body []byte) bool {
+	if bytes.Contains(body, []byte(`\u`)) {
+		return true
+	}
+	const value = `"developer"`
+	for {
+		i := bytes.Index(body, []byte(value))
+		if i < 0 {
+			return false
+		}
+		prefix := bytes.TrimSpace(body[:i])
+		if len(prefix) > 0 && prefix[len(prefix)-1] == ':' {
+			key := bytes.TrimSpace(prefix[:len(prefix)-1])
+			const role = `"role"`
+			if len(key) >= len(role) && bytes.EqualFold(key[len(key)-len(role):], []byte(role)) {
+				return true
+			}
+		}
+		body = body[i+len(value):]
+	}
+}
+
 // convertDeveloperRoleToSystem converts "developer" roles to "system" role in the request body.
 // This is used for providers that don't support the "developer" role.
 func convertDeveloperRoleToSystem(body []byte) ([]byte, error) {
-	// Escaped role values need the decoder. A false positive only costs a decode.
-	if !bytes.Contains(body, []byte(`"developer"`)) && !bytes.Contains(body, []byte(`\u`)) {
+	if !mayHaveDeveloperRole(body) {
 		return body, nil
 	}
 	request := &chatCompletionRequest{}
@@ -1274,7 +1297,7 @@ func (c *ProviderConfig) handleRequestBody(
 		converter := &ClaudeToOpenAIConverter{}
 		body, err = converter.ConvertClaudeRequestToOpenAIWithOptions(body, ClaudeToOpenAIConvertOptions{
 			PreserveMessageReasoningContent: c.supportsMessageReasoningContent(),
-			DisableStreamUsageStats:          c.disableStreamUsageStats,
+			DisableStreamUsageStats:         c.disableStreamUsageStats,
 		})
 		if err != nil {
 			return types.ActionContinue, fmt.Errorf("failed to convert claude request to openai: %v", err)
