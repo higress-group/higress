@@ -484,8 +484,9 @@ type AIStatisticsConfig struct {
 	// If there exist attributes extracted from request body, request body should be buffered
 	shouldBufferRequestBody bool
 	// If disableOpenaiUsage is true, model/input_token/output_token logs will be skipped
-	disableOpenaiUsage bool
-	valueLengthLimit   int
+	disableOpenaiUsage         bool
+	disableConsumerMetricLabel bool
+	valueLengthLimit           int
 	// Path suffixes to enable the plugin on
 	enablePathSuffixes []string
 	// Content types to enable response body buffering
@@ -672,6 +673,7 @@ func parseConfig(configJson gjson.Result, config *AIStatisticsConfig) error {
 	config.counterMetrics = make(map[string]proxywasm.MetricCounter)
 
 	// Parse openai usage config setting.
+	config.disableConsumerMetricLabel = configJson.Get("disable_consumer_metric_label").Bool()
 	config.disableOpenaiUsage = configJson.Get("disable_openai_usage").Bool()
 
 	// Parse path suffix configuration
@@ -1590,7 +1592,10 @@ func writeMetric(ctx wrapper.HttpContext, config AIStatisticsConfig, body []byte
 	// Generate usage metrics
 	var ok bool
 	var route, cluster, model string
-	consumer := ctx.GetStringContext(ConsumerKey, "none")
+	consumer := "none"
+	if !config.disableConsumerMetricLabel {
+		consumer = ctx.GetStringContext(ConsumerKey, "none")
+	}
 	route, ok = ctx.GetContext(RouteName).(string)
 	if !ok {
 		log.Info("RouteName type assert failed, skip metric record")

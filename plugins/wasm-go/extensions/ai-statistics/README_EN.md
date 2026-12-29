@@ -25,6 +25,7 @@ Users can also expand observable values ​​through configuration:
 | Name             | Type  | Required | Default | Description |
 |----------------|-------|------|-----|------------------------|
 | `attributes` | []Attribute | optional  | -   | Information that the user wants to record in log/span |
+| `disable_consumer_metric_label` | bool | optional | false | Set to true to group consumers under `none` in metrics. Route, upstream, model and log fields are unchanged. |
 | `disable_openai_usage` | bool | optional  | false   | When using a non-OpenAI-compatible protocol, the support for model and token is non-standard. Setting the configuration to true can prevent errors. |
 | `value_length_limit` | int | optional  | 4000   | length limit for each value |
 | `max_request_body_bytes` | int | optional  | 104857600 (100 MiB)   | Maximum number of bytes to buffer for the request body. Supports route-level overrides via matchRules, preventing large non-AI uploads (e.g. multipart/form-data) from being rejected by Envoy with HTTP 413. Must be between 1 and 209715200 (200 MiB, the plugin VM memory rebuild ceiling); a value outside that range or a non-number fails config loading |

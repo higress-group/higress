@@ -2382,6 +2382,32 @@ func TestFailureCountMetric(t *testing.T) {
 	})
 }
 
+func TestConsumerMetricLabel(t *testing.T) {
+	test.RunTest(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			cfg  json.RawMessage
+			want string
+		}{
+			{emptyAttributesConfig, "user1"}, {json.RawMessage(`{"disable_consumer_metric_label":true}`), "none"},
+		} {
+			t.Run(tc.want, func(t *testing.T) {
+				host := setupStreamingHost(t, tc.cfg)
+				defer host.Reset()
+				deliverStreamChunks(t, host, sseEvent(`{"model":"gpt-4","usage":{"prompt_tokens":11,"completion_tokens":22,"total_tokens":33}}`), sseEvent("[DONE]"))
+				name := streamingMetricName("gpt-4", tokenusage.CtxKeyTotalToken)
+				got, err := host.GetCounterMetric(strings.Replace(name, "user1", tc.want, 1))
+				require.NoError(t, err)
+				require.Equal(t, uint64(33), got)
+				if tc.want == "none" {
+					_, err = host.GetCounterMetric(name)
+					require.Error(t, err)
+				}
+				host.CompleteHttp()
+			})
+		}
+	})
+}
+
 func TestStreamingFailureCountMetric(t *testing.T) {
 	test.RunTest(t, func(t *testing.T) {
 		t.Run("sse error in middle chunk before done", func(t *testing.T) {
