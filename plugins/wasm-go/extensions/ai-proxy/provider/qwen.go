@@ -23,6 +23,7 @@ import (
 const (
 	qwenResultFormatMessage = "message"
 
+	qwenCompatibleImageGenerationPath     = "/compatible-mode/v1/images/generations"
 	qwenDefaultDomain                     = "dashscope.aliyuncs.com"
 	qwenChatCompletionPath                = "/api/v1/services/aigc/text-generation/generation"
 	qwenTextEmbeddingPath                 = "/api/v1/services/embeddings/text-embedding/text-embedding"
@@ -69,6 +70,7 @@ func (m *qwenProviderInitializer) ValidateConfig(config *ProviderConfig) error {
 func (m *qwenProviderInitializer) DefaultCapabilities(qwenEnableCompatible bool) map[string]string {
 	if qwenEnableCompatible {
 		return map[string]string{
+			string(ApiNameImageGeneration):     qwenCompatibleImageGenerationPath,
 			string(ApiNameChatCompletion):      qwenCompatibleChatCompletionPath,
 			string(ApiNameEmbeddings):          qwenCompatibleTextEmbeddingPath,
 			string(ApiNameCompletion):          qwenCompatibleCompletionsPath,
@@ -130,7 +132,7 @@ func (m *qwenProvider) TransformRequestBodyHeaders(ctx wrapper.HttpContext, apiN
 		if model.Exists() {
 			rawModel := model.String()
 			mappedModel = getMappedModel(rawModel, m.config.modelMapping)
-			newBody, err := sjson.SetBytes(modifiedBody, "model", mappedModel)
+			newBody, err := rewriteModelIfChanged(modifiedBody, model, mappedModel)
 			if err != nil {
 				log.Errorf("Replace model error: %v", err)
 				return newBody, err

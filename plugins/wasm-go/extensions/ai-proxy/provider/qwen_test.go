@@ -194,25 +194,6 @@ func TestTransformRequestBodyHeadersCompatibleModeEnablesPreserveThinkingAfterMo
 	assert.Equal(t, true, gjson.GetBytes(modifiedBody, "preserve_thinking").Bool())
 }
 
-func TestTransformRequestBodyHeadersCompatibleModeOmitsPreserveThinkingWithoutReasoningHistory(t *testing.T) {
-	provider := &qwenProvider{
-		config: ProviderConfig{
-			qwenEnableCompatible: true,
-		},
-	}
-
-	body := []byte(`{
-		"model":"qwen-plus",
-		"messages":[
-			{"role":"assistant","content":"visible answer"}
-		]
-	}`)
-
-	modifiedBody, err := provider.TransformRequestBodyHeaders(nil, ApiNameChatCompletion, body, http.Header{})
-	require.NoError(t, err)
-	assert.False(t, gjson.GetBytes(modifiedBody, "preserve_thinking").Exists())
-}
-
 func TestQwenCompatibleThinkingAfterMapping(t *testing.T) {
 	for _, tc := range []struct {
 		name, model, body string
@@ -236,4 +217,33 @@ func TestQwenCompatibleThinkingAfterMapping(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTransformRequestBodyHeadersCompatibleModeOmitsPreserveThinkingWithoutReasoningHistory(t *testing.T) {
+	provider := &qwenProvider{
+		config: ProviderConfig{
+			qwenEnableCompatible: true,
+		},
+	}
+
+	body := []byte(`{
+		"model":"qwen-plus",
+		"messages":[
+			{"role":"assistant","content":"visible answer"}
+		]
+	}`)
+
+	modifiedBody, err := provider.TransformRequestBodyHeaders(nil, ApiNameChatCompletion, body, http.Header{})
+	require.NoError(t, err)
+	assert.False(t, gjson.GetBytes(modifiedBody, "preserve_thinking").Exists())
+}
+
+func TestQwenImageGenerationPath(t *testing.T) {
+	init := &qwenProviderInitializer{}
+	api := string(ApiNameImageGeneration)
+	assert.Equal(t, "/compatible-mode/v1/images/generations", init.DefaultCapabilities(true)[api])
+	assert.NotContains(t, init.DefaultCapabilities(false), api)
+	cfg := ProviderConfig{capabilities: map[string]string{api: "/custom/images"}}
+	cfg.setDefaultCapabilities(init.DefaultCapabilities(true))
+	assert.Equal(t, "/custom/images", cfg.capabilities[api])
 }
