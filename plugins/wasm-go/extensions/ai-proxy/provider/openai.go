@@ -95,8 +95,14 @@ func (m *openaiProviderInitializer) CreateProvider(config ProviderConfig) (Provi
 	}
 	isDirectCustomPath := isDirectPath(customPath)
 	capabilities := m.DefaultCapabilities()
+	// Some OpenAI-compatible servers also expose a Cohere-style rerank endpoint.
+	capabilities[string(ApiNameCohereV1Rerank)] = PathCohereV1Rerank
 	if !isDirectCustomPath {
 		for key, mapPath := range capabilities {
+			if key == string(ApiNameCohereV1Rerank) && strings.HasSuffix(customPath, "/rerank") {
+				capabilities[key] = customPath
+				continue
+			}
 			capabilities[key] = path.Join(customPath, strings.TrimPrefix(mapPath, "/v1"))
 		}
 	}
