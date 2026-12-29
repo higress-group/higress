@@ -540,6 +540,23 @@ func getAILogAttributes(t *testing.T, host test.TestHost) map[string]interface{}
 	return attrs
 }
 
+func TestCountChatRounds(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{`{"messages":[{"role":"system"},{"role":"user"},{"role":"assistant"},{"role":"tool"},{},{"role":"user"}]}`, 2},
+		{`{"contents":[{},{"role":"model"},{"role":"user"},{"role":null}]}`, 2},
+		{`{"messages":[],"contents":[{}]}`, 0},
+		{`{"messages":null,"contents":[{}]}`, 1},
+		{`{"contents":{"role":"user"}}`, 0},
+		{`{}`, 0},
+		{"", 0},
+	} {
+		require.Equal(t, tc.want, countChatRounds([]byte(tc.body)), tc.body)
+	}
+}
+
 func TestOnHttpStreamingBody(t *testing.T) {
 	test.RunTest(t, func(t *testing.T) {
 		// 测试流式响应体处理
