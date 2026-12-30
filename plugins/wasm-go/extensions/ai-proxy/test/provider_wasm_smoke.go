@@ -162,6 +162,20 @@ func RunCohereWasmSmokeTests(t *testing.T) {
 			host, _ := wasmhost.GetHeaderValue(h.GetRequestHeaders(), ":authority")
 			require.Contains(t, host, "cohere")
 		})
+		t.Run("reject missing user text", func(t *testing.T) {
+			h, st := wasmhost.NewTestHost(cfg)
+			defer h.Reset()
+			require.Equal(t, types.OnPluginStartStatusOK, st)
+			h.CallOnHttpRequestHeaders([][2]string{
+				{":authority", "ex.com"}, {":path", "/v1/chat/completions"}, {":method", "POST"}, {"Content-Type", "application/json"},
+			})
+			body := `{"model":"command-r","messages":[{"role":"system","content":"SYS"},{"role":"user","content":""}]}`
+			require.Equal(t, types.ActionPause, h.CallOnHttpRequestBody([]byte(body)))
+			local := h.GetLocalResponse()
+			require.NotNil(t, local)
+			require.Equal(t, uint32(400), local.StatusCode)
+			require.Contains(t, string(local.Data), "user text")
+		})
 	})
 }
 

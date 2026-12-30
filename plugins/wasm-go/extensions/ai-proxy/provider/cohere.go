@@ -7,8 +7,9 @@ import (
 	"strings"
 
 	"github.com/alibaba/higress/plugins/wasm-go/extensions/ai-proxy/util"
-	"github.com/higress-group/wasm-go/pkg/wrapper"
+	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm"
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
+	"github.com/higress-group/wasm-go/pkg/wrapper"
 )
 
 const (
@@ -47,8 +48,16 @@ type cohereProvider struct {
 	contextCache *contextCache
 }
 
+type cohereChatMessage struct {
+	Role    string `json:"role"`
+	Message string `json:"message"`
+}
+
 type cohereTextGenRequest struct {
-	Message          string   `json:"message,omitempty"`
+	Preamble    string              `json:"preamble,omitempty"`
+	ChatHistory []cohereChatMessage `json:"chat_history,omitempty"`
+
+	Message          string   `json:"message"`
 	Model            string   `json:"model,omitempty"`
 	Stream           bool     `json:"stream,omitempty"`
 	MaxTokens        int      `json:"max_tokens,omitempty"`
@@ -70,19 +79,25 @@ func (m *cohereProvider) OnRequestHeaders(ctx wrapper.HttpContext, apiName ApiNa
 	return nil
 }
 
+var errCohereMissingUserText = errors.New("cohere chat requires non-empty user text")
+
 func (m *cohereProvider) OnRequestBody(ctx wrapper.HttpContext, apiName ApiName, body []byte) (types.Action, error) {
 	if !m.config.isSupportedAPI(apiName) {
 		return types.ActionContinue, errUnsupportedApiName
 	}
-	return m.config.handleRequestBody(m, m.contextCache, ctx, apiName, body)
+	action, err := m.config.handleRequestBody(m, m.contextCache, ctx, apiName, body)
+	if errors.Is(err, errCohereMissingUserText) {
+		return types.ActionPause, proxywasm.SendHttpResponseWithDetail(
+			http.StatusBadRequest, "ai-proxy.cohere_missing_user_text",
+			util.CreateHeaders(util.HeaderContentType, util.MimeTypeTextPlain),
+			[]byte(errCohereMissingUserText.Error()), -1,
+		)
+	}
+	return action, err
 }
 
-func (m *cohereProvider) buildCohereRequest(origin *chatCompletionRequest) *cohereTextGenRequest {
-	if len(origin.Messages) == 0 {
-		return nil
-	}
-	return &cohereTextGenRequest{
-		Message:          origin.Messages[0].StringContent(),
+func (m *cohereProvider) buildCohereRequest(origin *chatCompletionRequest) (*cohereTextGenRequest, error) {
+	request := &cohereTextGenRequest{
 		Model:            origin.Model,
 		MaxTokens:        origin.MaxTokens,
 		Stream:           origin.Stream,
@@ -94,6 +109,48 @@ func (m *cohereProvider) buildCohereRequest(origin *chatCompletionRequest) *cohe
 		FrequencyPenalty: origin.FrequencyPenalty,
 		PresencePenalty:  origin.PresencePenalty,
 	}
+	lastUser := -1
+	hasTools := false
+	var preamble []string
+	for i, msg := range origin.Messages {
+		if msg.Role == roleTool || len(msg.ToolCalls) > 0 {
+			hasTools = true
+		}
+		switch msg.Role {
+		case roleSystem:
+			if text := msg.StringContent(); strings.TrimSpace(text) != "" {
+				preamble = append(preamble, text)
+			}
+		case roleUser:
+			if text := msg.StringContent(); strings.TrimSpace(text) != "" {
+				lastUser = i
+				request.Message = text
+			}
+		}
+	}
+	if lastUser < 0 {
+		return nil, errCohereMissingUserText
+	}
+	request.Preamble = strings.Join(preamble, "\n\n")
+	// The text-only history cannot represent tool calls and their results.
+	if hasTools {
+		return request, nil
+	}
+	for _, msg := range origin.Messages[:lastUser] {
+		var role string
+		switch msg.Role {
+		case roleUser:
+			role = "USER"
+		case roleAssistant:
+			role = "CHATBOT"
+		default:
+			continue
+		}
+		if text := msg.StringContent(); strings.TrimSpace(text) != "" {
+			request.ChatHistory = append(request.ChatHistory, cohereChatMessage{Role: role, Message: text})
+		}
+	}
+	return request, nil
 }
 
 func (m *cohereProvider) TransformRequestHeaders(ctx wrapper.HttpContext, apiName ApiName, headers http.Header) {
@@ -112,7 +169,10 @@ func (m *cohereProvider) TransformRequestBody(ctx wrapper.HttpContext, apiName A
 		return nil, err
 	}
 
-	cohereRequest := m.buildCohereRequest(request)
+	cohereRequest, err := m.buildCohereRequest(request)
+	if err != nil {
+		return nil, err
+	}
 	return json.Marshal(cohereRequest)
 }
 
