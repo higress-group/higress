@@ -88,24 +88,37 @@ func (m *openaiProviderInitializer) CreateProvider(config ProviderConfig) (Provi
 		}, nil
 	}
 	customUrl := strings.TrimPrefix(strings.TrimPrefix(config.openaiCustomUrl, "http://"), "https://")
-	pairs := strings.SplitN(customUrl, "/", 2)
-	customPath := "/"
-	if len(pairs) == 2 {
-		customPath += pairs[1]
+	// Split before looking for the first slash: a query value may itself be a URL.
+	address, query, _ := strings.Cut(customUrl, "?")
+	domain, suffix, _ := strings.Cut(address, "/")
+	if query != "" {
+		query = "?" + query
 	}
+	customPath := "/" + suffix
 	isDirectCustomPath := isDirectPath(customPath)
 	capabilities := m.DefaultCapabilities()
 	if !isDirectCustomPath {
 		for key, mapPath := range capabilities {
-			capabilities[key] = path.Join(customPath, strings.TrimPrefix(mapPath, "/v1"))
+			capabilities[key] = path.Join(customPath, strings.TrimPrefix(mapPath, "/v1")) + query
 		}
+		// A complete rerank URL applies only to rerank, not to every OpenAI API.
+		rerankPath := path.Clean(customPath)
+		switch {
+		case rerankPath == "/":
+			rerankPath = PathCohereV1Rerank
+		case !strings.HasSuffix(rerankPath, "/rerank"):
+			rerankPath = path.Join(rerankPath, "rerank")
+		}
+		capabilities[string(ApiNameCohereV1Rerank)] = rerankPath + query
+	} else {
+		customPath += query
 	}
 	config.setDefaultCapabilities(capabilities)
 	log.Debugf("ai-proxy: openai provider customDomain:%s, customPath:%s, isDirectCustomPath:%v, capabilities:%v",
-		pairs[0], customPath, isDirectCustomPath, capabilities)
+		domain, customPath, isDirectCustomPath, capabilities)
 	return &openaiProvider{
 		config:             config,
-		customDomain:       pairs[0],
+		customDomain:       domain,
 		customPath:         customPath,
 		isDirectCustomPath: isDirectCustomPath,
 		contextCache:       createContextCache(&config),

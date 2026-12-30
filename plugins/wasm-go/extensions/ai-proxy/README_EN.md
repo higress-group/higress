@@ -109,7 +109,7 @@ For OpenAI, the corresponding `type` is `openai`. Its unique configuration field
 
 | Name              | Data Type | Requirement | Default | Description                                                                          |
 |-------------------|----------|----------|--------|-------------------------------------------------------------------------------|
-| `openaiCustomUrl` | string   | Optional   | -      | Custom backend URL based on the OpenAI protocol, e.g., www.example.com/myai/v1/chat/completions |
+| `openaiCustomUrl` | string   | Optional   | -      | Custom backend URL based on the OpenAI protocol, e.g., www.example.com/myai/v1/chat/completions. A custom prefix such as `https://example.org/tenant/v1` routes `/v1/rerank` to `/tenant/v1/rerank`. A host without a prefix keeps `/v1/rerank`. Use a shared prefix when the service also exposes other APIs. The OpenAI provider forwards rerank bodies without applying `modelMapping`. |
 | `responseJsonSchema` | object | Optional | - | Predefined Json Schema that OpenAI responses must adhere to; note that currently only a few specific models support this usage|
 
 #### Azure OpenAI
