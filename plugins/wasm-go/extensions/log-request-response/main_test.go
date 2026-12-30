@@ -732,3 +732,135 @@ func TestCompleteFlow(t *testing.T) {
 		})
 	})
 }
+
+// TestStreamingBodyBoundaryCases covers edge cases of the streaming body
+// handling that are not exercised by the happy-path tests: a single chunk
+// exactly equal to maxSize, a single chunk smaller than maxSize ending the
+// stream, and a response with no Content-Type header.
+func TestStreamingBodyBoundaryCases(t *testing.T) {
+	test.RunTest(t, func(t *testing.T) {
+		// A single chunk whose length equals maxSize exactly. The whole chunk
+		// must be logged (the cap is inclusive of maxSize bytes).
+		t.Run("single chunk equals maxSize", func(t *testing.T) {
+			maxSize := 64
+			cfg := func() json.RawMessage {
+				data, _ := json.Marshal(map[string]interface{}{
+					"request": map[string]interface{}{
+						"headers": map[string]interface{}{"enabled": false},
+						"body": map[string]interface{}{
+							"enabled":      true,
+							"maxSize":      maxSize,
+							"contentTypes": []string{"text/plain"},
+						},
+					},
+					"response": map[string]interface{}{
+						"headers": map[string]interface{}{"enabled": false},
+						"body":    map[string]interface{}{"enabled": false},
+					},
+				})
+				return data
+			}()
+
+			host, status := test.NewTestHost(cfg)
+			defer host.Reset()
+			require.Equal(t, types.OnPluginStartStatusOK, status)
+
+			host.CallOnHttpRequestHeaders([][2]string{
+				{":authority", "example.com"},
+				{":method", "POST"},
+				{":path", "/test"},
+				{":scheme", "https"},
+				{"content-type", "text/plain"},
+			})
+
+			body := []byte(strings.Repeat("x", maxSize))
+			host.CallOnHttpStreamingRequestBody(body, true)
+
+			got, err := host.GetProperty([]string{logKeyRequestBody})
+			require.NoError(t, err)
+			require.Equal(t, string(body), string(got))
+			require.Equal(t, maxSize, len(got))
+			host.CompleteHttp()
+		})
+
+		// A single chunk smaller than maxSize that ends the stream. The full
+		// (un-truncated) body must be logged.
+		t.Run("single chunk smaller than maxSize", func(t *testing.T) {
+			cfg := func() json.RawMessage {
+				data, _ := json.Marshal(map[string]interface{}{
+					"request": map[string]interface{}{
+						"headers": map[string]interface{}{"enabled": false},
+						"body": map[string]interface{}{
+							"enabled":      true,
+							"maxSize":      1024,
+							"contentTypes": []string{"text/plain"},
+						},
+					},
+					"response": map[string]interface{}{
+						"headers": map[string]interface{}{"enabled": false},
+						"body":    map[string]interface{}{"enabled": false},
+					},
+				})
+				return data
+			}()
+
+			host, status := test.NewTestHost(cfg)
+			defer host.Reset()
+			require.Equal(t, types.OnPluginStartStatusOK, status)
+
+			host.CallOnHttpRequestHeaders([][2]string{
+				{":authority", "example.com"},
+				{":method", "POST"},
+				{":path", "/test"},
+				{":scheme", "https"},
+				{"content-type", "text/plain"},
+			})
+
+			body := []byte(`plain small body without special chars`)
+			host.CallOnHttpStreamingRequestBody(body, true)
+
+			got, err := host.GetProperty([]string{logKeyRequestBody})
+			require.NoError(t, err)
+			require.Equal(t, string(body), string(got))
+			host.CompleteHttp()
+		})
+
+		// A response with no Content-Type header. The plugin's response path
+		// only applies the content-type allow-list when a Content-Type header is
+		// present, so a body is still logged. This pins that behavior.
+		t.Run("response with no content type is logged", func(t *testing.T) {
+			cfg := func() json.RawMessage {
+				data, _ := json.Marshal(map[string]interface{}{
+					"request": map[string]interface{}{
+						"headers": map[string]interface{}{"enabled": false},
+						"body":    map[string]interface{}{"enabled": false},
+					},
+					"response": map[string]interface{}{
+						"headers": map[string]interface{}{"enabled": false},
+						"body": map[string]interface{}{
+							"enabled":      true,
+							"maxSize":      1024,
+							"contentTypes": []string{"application/json"},
+						},
+					},
+				})
+				return data
+			}()
+
+			host, status := test.NewTestHost(cfg)
+			defer host.Reset()
+			require.Equal(t, types.OnPluginStartStatusOK, status)
+
+			// No content-type header at all.
+			host.CallOnHttpResponseHeaders([][2]string{{":status", "200"}})
+
+			body := []byte(`plain response body without special chars`)
+			host.CallOnHttpStreamingResponseBody(body, true)
+
+			got, err := host.GetProperty([]string{logKeyResponseBody})
+			require.NoError(t, err)
+			require.Equal(t, string(body), string(got))
+			host.CompleteHttp()
+		})
+	})
+}
