@@ -3215,6 +3215,49 @@ func BenchmarkContentDelta(b *testing.B) {
 	}
 }
 
+func TestStreamingDetailSnapshots(t *testing.T) {
+	test.RunTest(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			name, event string
+			total       int64
+			want        map[string]interface{}
+		}{
+			{"completion without literal usage", `{"type":"response.completed","response":{"u\u0073age":{"input_tokens":11,"output_tokens":23,"total_tokens":34,"input_tokens_details":{"cached_tokens":1}}}}`, 33, map[string]interface{}{"cached_tokens": float64(4)}},
+			{"escaped text", `{"choices":[{"delta":{"content":"\u4f60"}}]}`, 33, map[string]interface{}{"cached_tokens": float64(4)}},
+			{"unrecognized", `{"u\u0073age":{"prompt_tokens":11,"completion_tokens":23,"total_tokens":34,"prompt_tokens_details":{"cached_tokens":1}}}`, 33, map[string]interface{}{"cached_tokens": float64(4)}},
+			{"missing", `{"usage":{"prompt_tokens":11,"completion_tokens":23,"total_tokens":34}}`, 34, map[string]interface{}{"cached_tokens": float64(4)}},
+			{"empty", `{"usage":{"prompt_tokens":11,"completion_tokens":23,"total_tokens":34,"prompt_tokens_details":{}}}`, 34, map[string]interface{}{}},
+			{"null", `{"usage":{"prompt_tokens":11,"completion_tokens":23,"total_tokens":34,"prompt_tokens_details":null}}`, 34, map[string]interface{}{}},
+			{"zero", `{"usage":{"prompt_tokens":11,"completion_tokens":23,"total_tokens":34,"prompt_tokens_details":{"cached_tokens":0}}}`, 34, map[string]interface{}{"cached_tokens": float64(0)}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h := setupStreamingHost(t, emptyAttributesConfig)
+				defer h.Reset()
+				deliverStreamChunks(t, h, sseEvent(`{"model":"gpt-4","usage":{"prompt_tokens":11,"completion_tokens":22,"total_tokens":33,"prompt_tokens_details":{"cached_tokens":4}}}`), sseEvent(tc.event), sseEvent("[DONE]"))
+				a := getAILogAttributes(t, h)
+				require.Equal(t, float64(tc.total), a["total_token"])
+				require.Equal(t, tc.want, a["input_token_details"])
+				h.CompleteHttp()
+			})
+		}
+	})
+}
+
+func TestStreamingUsageMarkers(t *testing.T) {
+	test.RunTest(t, func(t *testing.T) {
+		for _, payload := range []string{
+			`{"modelVersion":"gemini","usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":22,"totalTokenCount":33}}`,
+			`{"type":"response.completed","response":{"model":"gpt-4","usage":{"input_tokens":11,"output_tokens":22,"total_tokens":33}}}`,
+		} {
+			h := setupStreamingHost(t, emptyAttributesConfig)
+			deliverStreamChunks(t, h, sseEvent(payload), sseEvent("[DONE]"))
+			assertTokenAttrs(t, getAILogAttributes(t, h), 11, 22, 33)
+			h.CompleteHttp()
+			h.Reset()
+		}
+	})
+}
+
 func TestUsageEventSelection(t *testing.T) {
 	original := getTokenUsage
 	defer func() { getTokenUsage = original }()
@@ -3235,7 +3278,7 @@ func TestUsageEventSelection(t *testing.T) {
 		{`{"type":"response.completed"}`, 1},
 		{`{"type":"response.failed","response":{"usage":{"input_tokens":2}}}`, 1},
 		{`{"type":"response.incomplete","response":{"usage":{"output_tokens":4}}}`, 1},
-		{`{"u\u0073age":{"prompt_tokens":1}}`, 1},
+		{`{"u\u0073age":{"prompt_tokens":1}}`, 0},
 	} {
 		calls = 0
 		processTokenUsageEvent(deltaContext{}, sseEvent(tc.payload))
