@@ -1,0 +1,7 @@
+# Keep Redis Stack and its modules unchanged. Refresh the Ubuntu runtime only.
+ARG REDIS_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/redis-stack-server:7.4.0-v3@sha256:7d8e657d60d525534d6abe96e7645ab30ef1b4f1ffedc6eeb2d4d4283b3a49b9
+FROM ${REDIS_IMAGE}
+RUN apt-get update -o APT::Update::Error-Mode=any \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade --no-install-recommends \
+        apt gpgv libapt-pkg6.0 libc-bin libc6 libssl-dev libssl3 \
+    && rm -rf /var/lib/apt/lists/*
