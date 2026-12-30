@@ -59,6 +59,40 @@ func TestOnHttpRequestHeadersVerifierUnavailable(t *testing.T) {
 	})
 }
 
+func TestOnHttpRequestHeadersMalformedURL(t *testing.T) {
+	test.RunTest(t, func(t *testing.T) {
+		host, status := test.NewTestHost(oidcTestConfig(nil))
+		defer host.Reset()
+		if status != types.OnPluginStartStatusOK {
+			t.Fatalf("plugin start status = %v, want %v", status, types.OnPluginStartStatusOK)
+		}
+
+		action := host.CallOnHttpRequestHeaders([][2]string{
+			{":scheme", "http"},
+			{":authority", "foo.bar.com"},
+			{":path", "/%zz"},
+			{":method", "GET"},
+		})
+
+		if action != types.ActionPause {
+			t.Fatalf("request action = %v, want %v", action, types.ActionPause)
+		}
+		if streamAction := host.GetHttpStreamAction(); streamAction != types.ActionPause {
+			t.Fatalf("stream action = %v, want %v", streamAction, types.ActionPause)
+		}
+		localResponse := host.GetLocalResponse()
+		if localResponse == nil {
+			t.Fatal("local response is nil")
+		}
+		if localResponse.StatusCode != 400 {
+			t.Fatalf("local response status = %d, want 400", localResponse.StatusCode)
+		}
+		if body := string(localResponse.Data); body != "Malformed request URL" {
+			t.Fatalf("local response body = %q, want %q", body, "Malformed request URL")
+		}
+	})
+}
+
 func TestOnHttpRequestHeadersAllowlistBypassesVerifierCheck(t *testing.T) {
 	test.RunTest(t, func(t *testing.T) {
 		host, status := test.NewTestHost(oidcTestConfig([]map[string]interface{}{

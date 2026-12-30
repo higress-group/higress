@@ -61,7 +61,18 @@ func parseConfig(json gjson.Result, config *PluginConfig, log log.Log) error {
 func onHttpRequestHeaders(ctx wrapper.HttpContext, config PluginConfig, log log.Log) types.Action {
 	ctx.DisableReroute()
 	config.oidcHandler.SetContext(ctx)
-	req := getHttpRequest()
+	req, err := getHttpRequest()
+	if err != nil {
+		log.Errorf("failed to parse request URL: %v", err)
+		_ = proxywasm.SendHttpResponseWithDetail(
+			http.StatusBadRequest,
+			"oidc.malformed_request",
+			nil,
+			[]byte("Malformed request URL"),
+			-1,
+		)
+		return types.ActionPause
+	}
 	rw := util.NewRecorder()
 	if options.IsAllowedByMode(req.URL.Host, req.URL.Path, config.options.MatchRules, config.options.ProxyPrefix) {
 		log.Infof("request is allowed by mode %s", config.options.MatchRules.Mode)
@@ -101,7 +112,7 @@ func onHttpResponseHeaders(ctx wrapper.HttpContext, config PluginConfig, log log
 	return types.ActionContinue
 }
 
-func getHttpRequest() *http.Request {
+func getHttpRequest() (*http.Request, error) {
 	headers, _ := proxywasm.GetHttpRequestHeaders()
 	var method, path, authority, scheme string
 	for _, header := range headers {
@@ -117,7 +128,10 @@ func getHttpRequest() *http.Request {
 		}
 	}
 	rawURL := fmt.Sprintf("%s://%s%s", scheme, authority, path)
-	parsedURL, _ := url.Parse(rawURL)
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
 
 	req := &http.Request{
 		Method: method,
@@ -132,5 +146,5 @@ func getHttpRequest() *http.Request {
 			req.Header.Add(header[0], header[1])
 		}
 	}
-	return req
+	return req, nil
 }
