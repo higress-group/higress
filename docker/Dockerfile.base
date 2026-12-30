@@ -7,7 +7,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # sudo apt-get update && apt-get whichever
 
 # hadolint ignore=DL3005,DL3008
-RUN apt-get update && \
+RUN apt-get update -o APT::Update::Error-Mode=any && \
   apt-get install --no-install-recommends -y \
   ca-certificates \
   curl \
@@ -15,7 +15,7 @@ RUN apt-get update && \
   iproute2 \
   iputils-ping \
   knot-dnsutils \
-  netcat \
+  netcat-openbsd \
   tcpdump \
   conntrack \
   bsdmainutils \
