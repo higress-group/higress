@@ -12,8 +12,8 @@ import (
 	"github.com/alibaba/higress/plugins/golang-filter/mcp-server/servers/rag/schema"
 	"github.com/alibaba/higress/plugins/golang-filter/mcp-server/servers/rag/textsplitter"
 	"github.com/alibaba/higress/plugins/golang-filter/mcp-server/servers/rag/vectordb"
-	"github.com/distribution/distribution/v3/uuid"
 	"github.com/envoyproxy/envoy/contrib/golang/common/go/api"
+	"github.com/google/uuid"
 )
 
 const (
@@ -97,7 +97,7 @@ func (r *RAGClient) CreateChunkFromText(text string, title string) ([]schema.Doc
 	results := make([]schema.Document, 0, len(docs))
 
 	for chunkIndex, doc := range docs {
-		doc.ID = uuid.Generate().String()
+		doc.ID = uuid.NewString()
 		doc.Metadata["chunk_index"] = chunkIndex
 		doc.Metadata["chunk_title"] = title
 		doc.Metadata["chunk_size"] = len(doc.Content)
