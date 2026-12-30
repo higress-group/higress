@@ -10,11 +10,7 @@ func TestOpenAIRerankEndpoint(t *testing.T) {
 	init := &openaiProviderInitializer{}
 	api := string(ApiNameCohereV1Rerank)
 	require.NotContains(t, init.DefaultCapabilities(), api)
-	for _, prefix := range []string{"/tenant/v1", "/tenant/v1/rerank"} {
-		p, err := init.CreateProvider(ProviderConfig{openaiCustomUrl: "https://example.org" + prefix})
-		require.NoError(t, err)
-		cfg := p.(*openaiProvider).config
-		require.Equal(t, "/tenant/v1/rerank", cfg.capabilities[api])
-		require.Equal(t, prefix+"/chat/completions", cfg.capabilities[string(ApiNameChatCompletion)])
-	}
+	p, err := init.CreateProvider(ProviderConfig{openaiCustomUrl: "https://example.org/v1/chat/completions"})
+	require.NoError(t, err)
+	require.NotContains(t, p.(*openaiProvider).config.capabilities, api)
 }

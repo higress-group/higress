@@ -125,7 +125,7 @@ OpenAI 所对应的 `type` 为 `openai`。它特有的配置字段如下:
 
 | 名称                 | 数据类型 | 填写要求 | 默认值 | 描述                                                                               |
 | -------------------- | -------- | -------- | ------ | ---------------------------------------------------------------------------------- |
-| `openaiCustomUrl`    | string   | 非必填   | -      | 基于 OpenAI 协议的自定义后端 URL，例如: <www.example.com/myai/v1/chat/completions> |
+| `openaiCustomUrl`    | string   | 非必填   | -      | 基于 OpenAI 协议的自定义后端 URL，例如: <www.example.com/myai/v1/chat/completions>。自定义前缀如 `https://example.org/tenant/v1` 会将 `/v1/rerank` 转发到 `/tenant/v1/rerank`。只配置域名时保留 `/v1/rerank`。同一服务还提供其他 API 时请配置公共前缀。OpenAI 提供商透传重排序请求体，不对它应用 `modelMapping`。 |
 | `responseJsonSchema` | object   | 非必填   | -      | 预先定义 OpenAI 响应需满足的 Json Schema, 注意目前仅特定的几种模型支持该用法       |
 
 #### Azure OpenAI
