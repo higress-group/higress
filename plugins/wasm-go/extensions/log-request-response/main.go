@@ -27,6 +27,26 @@ const (
 	contextKeyResponseBodyBuffer = "response_body_buffer"
 )
 
+// maxBodyLogSize caps the per-stream body buffer size to prevent a misconfigured
+// (or, on multi-tenant routes, maliciously configured) maxSize from forcing the
+// gateway to buffer arbitrarily large bodies in the WASM heap, which would be a
+// trivial memory-exhaustion vector. The lower bound is enforced in parseConfig;
+// this is the upper bound.
+const maxBodyLogSize = 1024 * 1024 // 1MB
+
+// clampMaxSize normalizes a configured body maxSize: non-positive values fall
+// back to the default, and values above the safety cap are reduced to the cap.
+func clampMaxSize(size int) int {
+	const defaultMaxSize = 10 * 1024 // 10KB
+	if size <= 0 {
+		return defaultMaxSize
+	}
+	if size > maxBodyLogSize {
+		return maxBodyLogSize
+	}
+	return size
+}
+
 // HTTP/2 header name mapping
 var http2HeaderMap = map[string]string{
 	":authority": "authority",
@@ -101,12 +121,7 @@ func parseConfig(json gjson.Result, config *PluginConfig) error {
 
 	// Parse request body configuration
 	config.Request.Body.Enabled = json.Get("request.body.enabled").Bool()
-	config.Request.Body.MaxSize = int(json.Get("request.body.maxSize").Int())
-
-	// Set default maximum size for request body
-	if config.Request.Body.MaxSize <= 0 {
-		config.Request.Body.MaxSize = 10 * 1024 // Default 10KB
-	}
+	config.Request.Body.MaxSize = clampMaxSize(int(json.Get("request.body.maxSize").Int()))
 
 	// Parse request body content types
 	if contentTypes := json.Get("request.body.contentTypes").Array(); len(contentTypes) > 0 {
@@ -128,12 +143,7 @@ func parseConfig(json gjson.Result, config *PluginConfig) error {
 
 	// Parse response body configuration
 	config.Response.Body.Enabled = json.Get("response.body.enabled").Bool()
-	config.Response.Body.MaxSize = int(json.Get("response.body.maxSize").Int())
-
-	// Set default maximum size for response body
-	if config.Response.Body.MaxSize <= 0 {
-		config.Response.Body.MaxSize = 10 * 1024 // Default 10KB
-	}
+	config.Response.Body.MaxSize = clampMaxSize(int(json.Get("response.body.maxSize").Int()))
 
 	// Parse response body content types
 	if contentTypes := json.Get("response.body.contentTypes").Array(); len(contentTypes) > 0 {
