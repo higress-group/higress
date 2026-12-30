@@ -618,3 +618,51 @@ func TestBedrockOpenAIThinking(t *testing.T) {
 	req.Model = "global.anthropic.example"
 	assert.Contains(t, build().AdditionalModelRequestFields, "thinking")
 }
+
+func TestBedrockOpenAIToolChoice(t *testing.T) {
+	for _, id := range []string{"openai.gpt-oss-120b-1:0", "global.openai.example", "us.openai.example", "eu.openai.example", "us-gov.openai.example", "arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.example", "arn%3Aaws%3Abedrock%3Aus-east-1%3A123456789012%3Ainference-profile%2Fus.openai.example"} {
+		t.Run(id, func(t *testing.T) {
+			p := &bedrockProvider{}
+			var req chatCompletionRequest
+			require.NoError(t, json.Unmarshal([]byte(`{"reasoning_effort":"high","tools":[{"type":"function","function":{"name":"foo","parameters":{"type":"object"}}}],"tool_choice":{"type":"function","function":{"name":"foo"}}}`), &req))
+			req.Model = id
+			b, err := p.buildBedrockTextGenerationRequest(&req, nil)
+			require.NoError(t, err)
+			var out bedrockTextGenRequest
+			require.NoError(t, json.Unmarshal(b, &out))
+			require.NotContains(t, out.AdditionalModelRequestFields, "thinking")
+			require.NotNil(t, out.ToolConfig)
+			require.Nil(t, out.ToolConfig.ToolChoice.Auto)
+			require.NotNil(t, out.ToolConfig.ToolChoice.Tool)
+			require.Equal(t, "foo", out.ToolConfig.ToolChoice.Tool.Name)
+			req.ToolChoice = "required"
+			b, err = p.buildBedrockTextGenerationRequest(&req, nil)
+			require.NoError(t, err)
+			var required bedrockTextGenRequest
+			require.NoError(t, json.Unmarshal(b, &required))
+			require.NotNil(t, required.ToolConfig)
+			require.NotNil(t, required.ToolConfig.ToolChoice.Any)
+			require.Nil(t, required.ToolConfig.ToolChoice.Auto)
+		})
+	}
+	assert.False(t, isBedrockOpenAIModel("custom.openai.example"))
+}
+
+func TestBedrockExplicitThinkingToolChoice(t *testing.T) {
+	for _, mode := range []string{"enabled", "disabled"} {
+		p := &bedrockProvider{}
+		p.config.bedrockAdditionalFields = map[string]interface{}{"thinking": map[string]interface{}{"type": mode}}
+		var req chatCompletionRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"model":"anthropic.claude-example","tools":[{"type":"function","function":{"name":"foo","parameters":{"type":"object"}}}],"tool_choice":"required"}`), &req))
+		if mode == "disabled" {
+			req.ReasoningEffort = "high"
+		}
+		b, err := p.buildBedrockTextGenerationRequest(&req, nil)
+		require.NoError(t, err)
+		var out bedrockTextGenRequest
+		require.NoError(t, json.Unmarshal(b, &out))
+		require.NotNil(t, out.ToolConfig)
+		assert.Equal(t, mode == "enabled", out.ToolConfig.ToolChoice.Auto != nil)
+		assert.Equal(t, mode == "disabled", out.ToolConfig.ToolChoice.Any != nil)
+	}
+}
