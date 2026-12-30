@@ -34,7 +34,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
 	github.com/stretchr/testify v1.12.1
-	github.com/tidwall/gjson v1.17.0
+	github.com/tidwall/gjson v1.18.0
 	go.uber.org/atomic v1.11.0
 	go.uber.org/zap v1.28.0
 	golang.org/x/net v0.65.0
@@ -217,7 +217,7 @@ require (
 	github.com/stretchr/objx v0.5.3 // indirect
 	github.com/tetratelabs/wazero v1.9.0 // indirect
 	github.com/tidwall/match v1.1.1 // indirect
-	github.com/tidwall/pretty v1.2.0 // indirect
+	github.com/tidwall/pretty v1.2.1 // indirect
 	github.com/tjfoc/gmsm v1.4.1 // indirect
 	github.com/toolkits/concurrent v0.0.0-20150624120057-a4371d70e3e3 // indirect
 	github.com/vbatts/tar-split v0.12.1 // indirect
@@ -277,24 +277,22 @@ require (
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.0 // indirect
 )
 
-// Gateway API v1.6 is built against Kubernetes 1.36, but Higress' Istio 1.27
-// fork still targets Kubernetes 1.34. Keep the established Kubernetes module
-// set while consuming the v1.6 API module.
-replace k8s.io/api => k8s.io/api v0.34.1
+// Align the Kubernetes clients with the Istio fork rather than mixing minor versions.
+replace k8s.io/api => k8s.io/api v0.35.12
 
-replace k8s.io/apimachinery => k8s.io/apimachinery v0.34.1
+replace k8s.io/apimachinery => k8s.io/apimachinery v0.35.12
 
-replace k8s.io/client-go => k8s.io/client-go v0.34.1
+replace k8s.io/client-go => k8s.io/client-go v0.35.12
 
-replace k8s.io/apiextensions-apiserver => k8s.io/apiextensions-apiserver v0.34.1
+replace k8s.io/apiextensions-apiserver => k8s.io/apiextensions-apiserver v0.35.12
 
-replace k8s.io/apiserver => k8s.io/apiserver v0.34.1
+replace k8s.io/apiserver => k8s.io/apiserver v0.35.12
 
-replace k8s.io/cli-runtime => k8s.io/cli-runtime v0.33.3
+replace k8s.io/cli-runtime => k8s.io/cli-runtime v0.35.12
 
-replace k8s.io/kubectl => k8s.io/kubectl v0.33.3
+replace k8s.io/kubectl => k8s.io/kubectl v0.35.12
 
-replace k8s.io/component-base => k8s.io/component-base v0.34.1
+replace k8s.io/component-base => k8s.io/component-base v0.35.12
 
 replace sigs.k8s.io/controller-runtime => sigs.k8s.io/controller-runtime v0.22.3
 
