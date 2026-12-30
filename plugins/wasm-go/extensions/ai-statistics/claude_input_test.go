@@ -82,5 +82,46 @@ func TestClaudeStreamingToolArgumentsThroughPluginConfig(t *testing.T) {
 				host.CompleteHttp()
 			})
 		}
+
+		t.Run("interleaved-deltas-with-per-index-fallback", func(t *testing.T) {
+			config := json.RawMessage(`{"attributes":[{"key":"tool_calls","apply_to_log":true}]}`)
+			host, status := test.NewTestHost(config)
+			defer host.Reset()
+			require.Equal(t, types.OnPluginStartStatusOK, status)
+			host.CallOnHttpRequestHeaders([][2]string{{":method", "POST"}, {":path", "/v1/messages"}, {":authority", "example.com"}, {"content-type", "application/json"}})
+			host.CallOnHttpRequestBody([]byte(`{"model":"fixture","messages":[{"role":"user","content":"weather and time"}],"stream":true}`))
+			host.CallOnHttpResponseHeaders([][2]string{{":status", "200"}, {"content-type", "text/event-stream"}})
+
+			events := []string{
+				`{"type":"message_start","message":{"id":"msg-1","model":"fixture","usage":{"input_tokens":12,"output_tokens":0}}}`,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool-0","name":"weather","input":{"city":"Shanghai"}}}`,
+				`{"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"tool-3","name":"clock","input":{"timezone":"UTC"}}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"city\":"}}`,
+				`{"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"timezone\":"}}`,
+				`{"type":"content_block_stop","index":3}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"Beijing\"}"}}`,
+				`{"type":"content_block_stop","index":0}`,
+				`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":8}}`,
+				`{"type":"message_stop"}`,
+			}
+			for i, event := range events {
+				wire := []byte("data: " + event + "\n\n")
+				middle := len(wire) / 2
+				host.CallOnHttpStreamingResponseBody(wire[:middle], false)
+				host.CallOnHttpStreamingResponseBody(wire[middle:], i == len(events)-1)
+			}
+
+			raw, err := host.GetProperty([]string{wrapper.AILogKey})
+			require.NoError(t, err)
+			calls := gjson.Get(wrapper.UnmarshalStr(`"`+string(raw)+`"`), "tool_calls").Array()
+			require.Len(t, calls, 2, string(raw))
+			require.EqualValues(t, 0, calls[0].Get("index").Int())
+			require.Equal(t, "tool-0", calls[0].Get("id").String())
+			require.Equal(t, `{"city":"Beijing"}`, calls[0].Get("function.arguments").String())
+			require.EqualValues(t, 3, calls[1].Get("index").Int())
+			require.Equal(t, "tool-3", calls[1].Get("id").String())
+			require.Equal(t, `{"timezone":"UTC"}`, calls[1].Get("function.arguments").String())
+			host.CompleteHttp()
+		})
 	})
 }
