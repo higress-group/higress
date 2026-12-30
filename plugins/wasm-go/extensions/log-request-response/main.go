@@ -9,7 +9,6 @@ import (
 	"github.com/higress-group/wasm-go/pkg/log"
 	"github.com/higress-group/wasm-go/pkg/wrapper"
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 // Constants for log keys in Filter State
@@ -170,6 +169,30 @@ func normalizeHeaderName(name string) string {
 	return name
 }
 
+// marshalHeaders serializes a header list into a flat JSON object whose keys are
+// the normalized header names. Unlike building the object with sjson.Set using
+// the header name as a path, this treats the name as an opaque object key, so a
+// header name containing '.', '|', '=', '#', '[', or digits cannot mutate,
+// nest, or array-fy other entries (e.g. a "path.admin" header can no longer
+// rewrite the recorded ":path" value). On duplicate header names the last value
+// wins, matching the previous sjson.Set behavior. A marshal failure (not
+// expected for string values) falls back to "{}".
+func marshalHeaders(headers [][2]string) string {
+	if len(headers) == 0 {
+		return "{}"
+	}
+	mapped := make(map[string]string, len(headers))
+	for _, header := range headers {
+		mapped[normalizeHeaderName(header[0])] = header[1]
+	}
+	data, err := json.Marshal(mapped)
+	if err != nil {
+		log.Errorf("Failed to marshal headers: %v", err)
+		return "{}"
+	}
+	return string(data)
+}
+
 // processStreamingBody common function to process streaming body
 func processStreamingBody(
 	ctx wrapper.HttpContext,
@@ -247,16 +270,7 @@ func onHttpRequestHeaders(ctx wrapper.HttpContext, config PluginConfig) types.Ac
 
 	// Check if request headers need to be logged
 	if config.Request.Headers.Enabled {
-		jsonStr := "{}"
-		for _, header := range headers {
-			var err error
-			normalizedName := normalizeHeaderName(header[0])
-			jsonStr, err = sjson.Set(jsonStr, normalizedName, header[1])
-			if err != nil {
-				log.Errorf("Failed to convert request header to JSON: name=%s, value=%s, error=%v", normalizedName, header[1], err)
-			}
-		}
-
+		jsonStr := marshalHeaders(headers)
 		setPropertyWithMarshal(logKeyRequestHeaders, jsonStr)
 	}
 
@@ -320,16 +334,7 @@ func onHttpResponseHeaders(ctx wrapper.HttpContext, config PluginConfig) types.A
 
 	// Check if response headers need to be logged
 	if config.Response.Headers.Enabled {
-		jsonStr := "{}"
-		for _, header := range headers {
-			var err error
-			normalizedName := normalizeHeaderName(header[0])
-			jsonStr, err = sjson.Set(jsonStr, normalizedName, header[1])
-			if err != nil {
-				log.Errorf("Failed to convert response header to JSON: name=%s, value=%s, error=%v", normalizedName, header[1], err)
-			}
-		}
-
+		jsonStr := marshalHeaders(headers)
 		setPropertyWithMarshal(logKeyResponseHeaders, jsonStr)
 	}
 
