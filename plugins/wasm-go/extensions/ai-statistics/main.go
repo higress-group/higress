@@ -1019,11 +1019,14 @@ var outputTokenDetailsProbePaths = []string{
 // this policy a usage-bearing event that omits details would wipe previously
 // recorded details with an empty map.
 func processTokenUsageEvent(ctx wrapper.HttpContext, event []byte) {
-	// Only filter complete events. Keep the SDK's Responses completion handling
-	// and fall back to the JSON path probes for escaped field names.
-	if !bytes.Contains(event, []byte(`"usage`)) &&
-		!bytes.Contains(event, []byte(`"response.completed"`)) &&
-		!bytes.Contains(event, []byte(`\u`)) {
+	// Match the SDK's literal markers before probing details with GJSON.
+	// Otherwise an escaped key can erase details even though the SDK skipped it.
+	if !bytes.Contains(event, []byte(`"usage"`)) &&
+		!bytes.Contains(event, []byte(`"usageMetadata"`)) {
+		// The SDK also tracks Responses completion events for reassembly.
+		if bytes.Contains(event, []byte(`"response.completed"`)) {
+			getTokenUsage(ctx, event)
+		}
 		return
 	}
 
