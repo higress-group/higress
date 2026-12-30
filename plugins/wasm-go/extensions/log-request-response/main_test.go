@@ -732,3 +732,164 @@ func TestCompleteFlow(t *testing.T) {
 		})
 	})
 }
+
+// TestStreamingBodyLeadingMaxSize verifies that when a request body is split
+// across multiple chunks and exceeds maxSize, the logged body is the LEADING
+// maxSize bytes, not the trailing segment. The previous record-then-clear
+// implementation overwrote the filter state on every filled buffer, leaving
+// only the last segment for bodies larger than maxSize, which contradicted the
+// README contract that content is limited to maxSize bytes.
+func TestStreamingBodyLeadingMaxSize(t *testing.T) {
+	test.RunTest(t, func(t *testing.T) {
+		t.Run("multi-chunk request body keeps leading maxSize bytes", func(t *testing.T) {
+			// maxSize: 100, body: 250 bytes delivered in three chunks (100/100/50).
+			maxSize := 100
+			cfg := func() json.RawMessage {
+				data, _ := json.Marshal(map[string]interface{}{
+					"request": map[string]interface{}{
+						"headers": map[string]interface{}{"enabled": false},
+						"body": map[string]interface{}{
+							"enabled":      true,
+							"maxSize":      maxSize,
+							"contentTypes": []string{"text/plain"},
+						},
+					},
+					"response": map[string]interface{}{
+						"headers": map[string]interface{}{"enabled": false},
+						"body":    map[string]interface{}{"enabled": false},
+					},
+				})
+				return data
+			}()
+
+			host, status := test.NewTestHost(cfg)
+			defer host.Reset()
+			require.Equal(t, types.OnPluginStartStatusOK, status)
+
+			host.CallOnHttpRequestHeaders([][2]string{
+				{":authority", "example.com"},
+				{":method", "POST"},
+				{":path", "/test"},
+				{":scheme", "https"},
+				{"content-type", "text/plain"},
+			})
+
+			fullBody := []byte(strings.Repeat("a", 250))
+			// Distinct prefix so we can tell leading vs trailing apart.
+			copy(fullBody, []byte("HEAD"))
+			chunk1 := fullBody[:100]
+			chunk2 := fullBody[100:200]
+			chunk3 := fullBody[200:250]
+
+			host.CallOnHttpStreamingRequestBody(chunk1, false)
+			host.CallOnHttpStreamingRequestBody(chunk2, false)
+			host.CallOnHttpStreamingRequestBody(chunk3, true)
+
+			got, err := host.GetProperty([]string{logKeyRequestBody})
+			require.NoError(t, err)
+			// Logged value must be the leading maxSize bytes, starting with "HEAD".
+			require.Equal(t, string(fullBody[:maxSize]), string(got),
+				"logged body must be the leading %d bytes, not a trailing segment", maxSize)
+			require.True(t, strings.HasPrefix(string(got), "HEAD"),
+				"logged body must start at the beginning of the stream, not the last chunk")
+
+			// The original request body chunk must be returned unmodified. proxytest's
+			// host exposes only the most-recent chunk via GetRequestBody across streaming
+			// calls, so we assert on the final chunk only.
+			require.Equal(t, chunk3, host.GetRequestBody())
+			host.CompleteHttp()
+		})
+
+		t.Run("truncation chunk is end-of-stream: single record, leading bytes", func(t *testing.T) {
+			// A single chunk that both exceeds maxSize and ends the stream. The old
+			// code recorded twice on this chunk (truncation branch + end-of-stream
+			// branch). The new single-flush path records once with the leading bytes.
+			maxSize := 100
+			cfg := func() json.RawMessage {
+				data, _ := json.Marshal(map[string]interface{}{
+					"request": map[string]interface{}{
+						"headers": map[string]interface{}{"enabled": false},
+						"body": map[string]interface{}{
+							"enabled":      true,
+							"maxSize":      maxSize,
+							"contentTypes": []string{"text/plain"},
+						},
+					},
+					"response": map[string]interface{}{
+						"headers": map[string]interface{}{"enabled": false},
+						"body":    map[string]interface{}{"enabled": false},
+					},
+				})
+				return data
+			}()
+
+			host, status := test.NewTestHost(cfg)
+			defer host.Reset()
+			require.Equal(t, types.OnPluginStartStatusOK, status)
+
+			host.CallOnHttpRequestHeaders([][2]string{
+				{":authority", "example.com"},
+				{":method", "POST"},
+				{":path", "/test"},
+				{":scheme", "https"},
+				{"content-type", "text/plain"},
+			})
+
+			fullBody := []byte(strings.Repeat("b", 200))
+			copy(fullBody, []byte("START"))
+			host.CallOnHttpStreamingRequestBody(fullBody, true)
+
+			got, err := host.GetProperty([]string{logKeyRequestBody})
+			require.NoError(t, err)
+			require.Equal(t, string(fullBody[:maxSize]), string(got))
+			require.True(t, strings.HasPrefix(string(got), "START"))
+			require.Equal(t, fullBody, host.GetRequestBody())
+			host.CompleteHttp()
+		})
+
+		t.Run("response body multi-chunk keeps leading maxSize bytes", func(t *testing.T) {
+			maxSize := 100
+			cfg := func() json.RawMessage {
+				data, _ := json.Marshal(map[string]interface{}{
+					"request": map[string]interface{}{
+						"headers": map[string]interface{}{"enabled": false},
+						"body":    map[string]interface{}{"enabled": false},
+					},
+					"response": map[string]interface{}{
+						"headers": map[string]interface{}{"enabled": false},
+						"body": map[string]interface{}{
+							"enabled":      true,
+							"maxSize":      maxSize,
+							"contentTypes": []string{"text/plain"},
+						},
+					},
+				})
+				return data
+			}()
+
+			host, status := test.NewTestHost(cfg)
+			defer host.Reset()
+			require.Equal(t, types.OnPluginStartStatusOK, status)
+
+			host.CallOnHttpResponseHeaders([][2]string{
+				{":status", "200"},
+				{"content-type", "text/plain"},
+			})
+
+			fullBody := []byte(strings.Repeat("c", 250))
+			copy(fullBody, []byte("RSPH"))
+			host.CallOnHttpStreamingResponseBody(fullBody[:100], false)
+			host.CallOnHttpStreamingResponseBody(fullBody[100:200], false)
+			host.CallOnHttpStreamingResponseBody(fullBody[200:250], true)
+
+			got, err := host.GetProperty([]string{logKeyResponseBody})
+			require.NoError(t, err)
+			require.Equal(t, string(fullBody[:maxSize]), string(got))
+			require.True(t, strings.HasPrefix(string(got), "RSPH"))
+			// proxytest exposes only the most-recent chunk via GetResponseBody across
+			// streaming calls, so assert on the final chunk only.
+			require.Equal(t, fullBody[200:250], host.GetResponseBody())
+			host.CompleteHttp()
+		})
+	})
+}

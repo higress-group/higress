@@ -188,26 +188,25 @@ func processStreamingBody(
 	// Get the buffer from context
 	buffer, _ := ctx.GetContext(bufferKey).([]byte)
 
-	// If we haven't reached max size yet, append chunk to buffer
+	// Accumulate the chunk into the buffer, capped at maxSize. We only record
+	// once, at the end of the stream, so that the logged value is the leading
+	// maxSize bytes of the body. Recording-and-clearing on every filled buffer
+	// (as the previous implementation did) overwrote the filter state on each
+	// chunk, leaving only the trailing segment for bodies larger than maxSize.
 	if len(buffer) < maxSize {
-		// Calculate how much of this chunk we can add
 		remainingCapacity := maxSize - len(buffer)
-		if remainingCapacity > 0 {
-			if len(chunk) <= remainingCapacity {
-				buffer = append(buffer, chunk...)
-				ctx.SetContext(bufferKey, buffer)
-			} else {
-				buffer = append(buffer, chunk[:remainingCapacity]...)
-				// reach max size, record and clear
-				bodyStr := string(buffer)
-				setPropertyWithMarshal(logKey, bodyStr)
-				// clear buffer
-				ctx.SetContext(bufferKey, []byte{})
-			}
+		toAppend := chunk
+		if len(toAppend) > remainingCapacity {
+			toAppend = toAppend[:remainingCapacity]
 		}
+		buffer = append(buffer, toAppend...)
+		ctx.SetContext(bufferKey, buffer)
 	}
 
-	// When we reach the end of stream, create log entry
+	// At the end of the stream, record whatever was accumulated (the leading
+	// maxSize bytes) and clear the buffer. This is the single recording point,
+	// which also avoids the double-record that happened when the truncation
+	// branch and the end-of-stream branch both fired on the same final chunk.
 	if isEndStream && len(buffer) > 0 {
 		bodyStr := string(buffer)
 		setPropertyWithMarshal(logKey, bodyStr)
@@ -215,7 +214,8 @@ func processStreamingBody(
 		ctx.SetContext(bufferKey, []byte{})
 	}
 
-	// Always return the original chunk unmodified
+	// Always return the original chunk unmodified; the body is only observed,
+	// never altered. (toAppend above may alias chunk, but we return chunk.)
 	return chunk
 }
 
