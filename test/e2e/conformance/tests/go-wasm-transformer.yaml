@@ -442,6 +442,8 @@ spec:
             headers:
               - oldKey: X-not-renamed
                 newKey: X-renamed
+              - oldKey: X-Client-Id
+                newKey: x-client-id
             querys:
               - oldKey: k2
                 newKey: k2-new
@@ -732,6 +734,8 @@ spec:
             body:
               - oldKey: X-not-renamed
                 newKey: X-renamed
+              - oldKey: label
+                newKey: label
           - operate: replace
             body:
               - key: X-replace

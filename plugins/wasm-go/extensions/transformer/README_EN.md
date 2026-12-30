@@ -58,15 +58,26 @@ Note:
 * `host_pattern` and `path_pattern` support [RE2 syntax](https://pkg.go.dev/regexp/syntax), valid only for `replace`, `add`, `append` operations. In a transformation rule, only one of the two can be optionally filled. If both are filled, then `host_pattern` takes effect while `path_pattern` becomes ineffective.
 
 ## Transformation Operation Types
+
+In JSON bodies, `rename` and `map` from a JSON body keep the source value's original JSON fragment. `append` preserves existing array elements or places a previous non-array value first in the new array. Preserved values keep their number literals, object member order, and string escape spellings. The surrounding JSON whitespace can be reformatted. These output changes matter when comparing or signing the body by bytes.
+
+Configured values for `add`, `replace`, and `append` still use the `value_type` conversion. A configured `number` or a number inside a configured `object` can be rounded as a floating-point number. For example, a new configured value of `9007199254740993` can be written as `9007199254740992`.
+
 | Operation Type | Key Field Meaning | Value Field Meaning | Description |
 | :----: | :----: | :----: | ------------------------------------------------------------ |
 | Remove remove | Target key | Not required | If the specified `key` exists, delete it; otherwise, no operation |
-| Rename rename | Target oldKey | New key name newKey | If the specified `oldKey:value` exists, rename its key to `newKey`, resulting in `newKey:value`; otherwise, no operation |
+| Rename rename | Target oldKey | New key name newKey | If the source exists and the keys differ, move the source value to the destination and remove the source. Header names are case-insensitive. Query and body keys are compared as configured. A same-key rename or a missing source is a no-op. If the destination exists, headers, query parameters, and form bodies append the source values. JSON bodies overwrite the destination value. |
 | Replace replace | Target key | New value newValue | If the specified `key:value` exists, update its value to `newValue`, resulting in `key:newValue`; otherwise, it is equivalent to performing add operation |
 | Add add | Added key | Added value | If the specified `key:value` does not exist, add it; otherwise, no operation |
 | Append append | Target key | Appending value appendValue | If the specified `key:value` exists, append appendValue to get `key:[value..., appendValue]`; otherwise, it is equivalent to performing add operation, resulting in `key:appendValue`. |
 | Map map | Mapping source fromKey | Mapping target toKey | If the specified `fromKey:fromValue` exists, map its value fromValue to the value of toKey, resulting in `toKey:fromValue`, while retaining `fromKey:fromValue` (note: if toKey already exists, its value will be overwritten); otherwise, no operation. |
 | Deduplicate dedupe | Target key | Specified deduplication strategy strategy | `strategy` optional values include: <br>`RETAIN_UNIQUE`: Retain all unique values in order, e.g., `k1:[v1,v2,v3,v3,v2,v1]`, deduplication results in `k1:[v1,v2,v3]`. <br>`RETAIN_LAST`: Retain the last value, e.g., `k1:[v1,v2,v3]`, deduplication results in `k1:v3`. <br>`RETAIN_FIRST` (default): Retain the first value, e.g., `k1:[v1,v2,v3]`, deduplication results in `k1:v1`. <br>`SPLIT_AND_RETAIN_FIRST`: Split the value by comma and retain the first value, e.g., `k1:"v1,v2,v3"`, deduplication results in `k1:v1`. <br>`SPLIT_AND_RETAIN_LAST`: Split the value by comma and retain the last value, e.g., `k1:"v1,v2,v3"`, deduplication results in `k1:v3`. <br>(Note: When deduplication results in only one element v1, the key-value pair becomes `k1:v1`, not `k1:[v1]`.) |
+
+Compatibility note: Older versions deleted the source key on a same-key rename. These rules now preserve the source value. Use `remove` if your configuration needs to delete the field.
+
+For JSON bodies, `RETAIN_UNIQUE` compares values by type and value. The number `1` and string `"1"` remain separate, as do `null` and the empty string. Numbers compare by exact value, so `1` equals `1.0` and `-0` equals `0`. Object member order is ignored, while array order matters. Values containing duplicate member names at any depth are compared by their original JSON fragments.
+
+For JSON bodies, `RETAIN_UNIQUE` preserves the original fragment of each first occurrence. `RETAIN_FIRST` and `RETAIN_LAST` also write back the original fragment of the selected value. For example, a selected `1.0` stays `1.0`, object member order is preserved, and large integers retain their exact values. All three strategies write a single selected `null` as JSON `null`.
 
 ## Configuration Example
 

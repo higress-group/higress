@@ -961,15 +961,17 @@ func (b *bedrockProvider) buildBedrockTextGenerationRequest(origRequest *chatCom
 		log.Warnf("skip prompt cache injection for unsupported model: %s", origRequest.Model)
 	}
 
+	// Use the mapped model, not the client alias. Explicit additional fields are merged below.
+	allowThinking := !strings.HasPrefix(origRequest.Model, "global.openai.")
 	thinking := bedrockThinkingFromClaudeConfig(origRequest.ClaudeThinking)
-	if thinking != nil {
+	if allowThinking && thinking != nil {
 		request.AdditionalModelRequestFields["thinking"] = thinking
 		if origRequest.ClaudeThinking.Type == "adaptive" && origRequest.ClaudeOutputConfig != nil && bedrockSupportsAdaptiveEffort(origRequest.ClaudeOutputConfig.Effort) {
 			request.AdditionalModelRequestFields["output_config"] = map[string]interface{}{
 				"effort": origRequest.ClaudeOutputConfig.Effort,
 			}
 		}
-	} else if origRequest.ReasoningEffort != "" {
+	} else if allowThinking && origRequest.ReasoningEffort != "" {
 		thinkingBudget := 1024 // default
 		switch origRequest.ReasoningEffort {
 		case "low":
@@ -991,7 +993,7 @@ func (b *bedrockProvider) buildBedrockTextGenerationRequest(origRequest *chatCom
 	}
 
 	if origRequest.Tools != nil && origRequest.getToolChoiceType() != "none" {
-		hasThinking := thinking != nil || origRequest.ReasoningEffort != ""
+		_, hasThinking := request.AdditionalModelRequestFields["thinking"]
 		request.ToolConfig = &bedrockToolConfig{}
 		request.ToolConfig.ToolChoice.Auto = &struct{}{}
 		if choice_type := origRequest.getToolChoiceType(); choice_type != "" {
