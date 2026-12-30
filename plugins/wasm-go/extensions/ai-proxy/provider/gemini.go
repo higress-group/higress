@@ -741,6 +741,13 @@ type geminiChatSafetyRating struct {
 	Probability string `json:"probability"`
 }
 
+func geminiFinishReasonToOpenAI(reason string) string {
+	if reason == "MAX_TOKENS" {
+		return finishReasonLength
+	}
+	return strings.ToLower(reason)
+}
+
 func (g *geminiProvider) buildChatCompletionResponse(ctx wrapper.HttpContext, response *geminiChatResponse) *chatCompletionResponse {
 	fullTextResponse := chatCompletionResponse{
 		Id:      fmt.Sprintf("chatcmpl-%s", uuid.New().String()),
@@ -762,7 +769,7 @@ func (g *geminiProvider) buildChatCompletionResponse(ctx wrapper.HttpContext, re
 			Message: &chatMessage{
 				Role: roleAssistant,
 			},
-			FinishReason: util.Ptr(strings.ToLower(candidate.FinishReason)),
+			FinishReason: util.Ptr(geminiFinishReasonToOpenAI(candidate.FinishReason)),
 		}
 		var content strings.Builder
 		for _, part := range candidate.Content.Parts {
@@ -818,7 +825,7 @@ func (g *geminiProvider) buildChatCompletionStreamResponse(ctx wrapper.HttpConte
 	if len(geminiResp.Candidates) > 0 && len(geminiResp.Candidates[0].Content.Parts) > 0 {
 		choice.Delta = &chatMessage{Content: geminiResp.Candidates[0].Content.Parts[0].Text}
 		if geminiResp.Candidates[0].FinishReason != "" {
-			choice.FinishReason = util.Ptr(strings.ToLower(geminiResp.Candidates[0].FinishReason))
+			choice.FinishReason = util.Ptr(geminiFinishReasonToOpenAI(geminiResp.Candidates[0].FinishReason))
 		}
 	}
 	streamResponse := chatCompletionResponse{

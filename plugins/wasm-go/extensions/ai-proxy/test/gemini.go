@@ -2,12 +2,14 @@ package test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/higress-group/wasm-go/pkg/test"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // 测试配置：基本gemini配置
@@ -675,6 +677,38 @@ func RunGeminiOnHttpResponseHeadersTests(t *testing.T) {
 
 func RunGeminiOnHttpResponseBodyTests(t *testing.T) {
 	test.RunTest(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			reason, want string
+			stream       bool
+		}{
+			{"MAX_TOKENS", "length", false},
+			{"MAX_TOKENS", "length", true},
+			{"STOP", "stop", false},
+			{"STOP", "stop", true},
+		} {
+			t.Run(fmt.Sprintf("finish_reason_%s_stream_%t", tc.reason, tc.stream), func(t *testing.T) {
+				host, status := test.NewTestHost(basicGeminiConfig)
+				defer host.Reset()
+				require.Equal(t, types.OnPluginStartStatusOK, status)
+				host.CallOnHttpRequestHeaders([][2]string{
+					{":authority", "example.com"}, {":path", "/v1/chat/completions"},
+					{":method", "POST"}, {"content-type", "application/json"},
+				})
+				host.CallOnHttpRequestBody([]byte(fmt.Sprintf(`{"model":"gemini-pro","messages":[{"role":"user","content":"test"}],"stream":%t}`, tc.stream)))
+				host.SetProperty([]string{"response", "code_details"}, []byte("via_upstream"))
+				body := fmt.Sprintf(`{"candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]},"finishReason":"%s"}]}`, tc.reason)
+				if tc.stream {
+					host.CallOnHttpResponseHeaders([][2]string{{":status", "200"}, {"content-type", "text/event-stream"}})
+					host.CallOnHttpStreamingResponseBody([]byte("data: "+body+"\n\n"), true)
+				} else {
+					host.CallOnHttpResponseHeaders([][2]string{{":status", "200"}, {"content-type", "application/json"}})
+					host.CallOnHttpResponseBody([]byte(body))
+				}
+				result := strings.TrimPrefix(string(host.GetResponseBody()), "data: ")
+				require.Equal(t, tc.want, gjson.Get(result, "choices.0.finish_reason").String(), result)
+			})
+		}
+
 		// 测试gemini响应体处理（聊天完成接口）
 		t.Run("gemini chat completion response body", func(t *testing.T) {
 			host, status := test.NewTestHost(basicGeminiConfig)
