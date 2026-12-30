@@ -524,6 +524,10 @@ func onStreamingResponseBody(ctx wrapper.HttpContext, pluginConfig config.Plugin
 		return chunk
 	}
 	if handler, ok := activeProvider.(provider.StreamingEventHandler); ok {
+		const generatedEndKey = "aiProxyGeneratedStreamEnd"
+		if ctx.GetContext(generatedEndKey) == true {
+			return []byte{}
+		}
 		apiName, _ := ctx.GetContext(provider.CtxKeyApiName).(provider.ApiName)
 		events := provider.ExtractStreamingEvents(ctx, chunk)
 		log.Debugf("[onStreamingResponseBody] %d events received", len(events))
@@ -532,6 +536,7 @@ func onStreamingResponseBody(ctx wrapper.HttpContext, pluginConfig config.Plugin
 			return []byte("")
 		}
 		var responseBuilder strings.Builder
+	eventsLoop:
 		for _, event := range events {
 			log.Debugf("processing event: %v", event)
 
@@ -551,6 +556,10 @@ func onStreamingResponseBody(ctx wrapper.HttpContext, pluginConfig config.Plugin
 			} else {
 				for _, outputEvent := range outputEvents {
 					responseBuilder.WriteString(outputEvent.ToHttpString())
+					if outputEvent.IsEndData() {
+						ctx.SetContext(generatedEndKey, true)
+						break eventsLoop
+					}
 				}
 			}
 		}
