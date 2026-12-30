@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alibaba/higress/plugins/golang-filter/mcp-server/servers/internal/milvusclient"
 	"github.com/alibaba/higress/plugins/golang-filter/mcp-server/servers/rag/config"
 	"github.com/alibaba/higress/plugins/golang-filter/mcp-server/servers/rag/schema"
 	"github.com/milvus-io/milvus-sdk-go/v2/client"
@@ -98,13 +99,14 @@ func NewMilvusProvider(cfg *config.VectorDBConfig, dimensions int) (VectorStoreP
 		connectParam.Password = cfg.Password
 	}
 
-	milvusClient, err := client.NewClient(context.Background(), connectParam)
+	milvusClient, err := milvusclient.Dial(connectParam)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create milvus client: %w", err)
 	}
 
 	mapper, err := NewDefaultVectorDBMapper(MILVUS_PROVIDER_TYPE, cfg.Mapping)
 	if err != nil {
+		_ = milvusClient.Close()
 		return nil, fmt.Errorf("failed to create default vector db mapper: %w", err)
 	}
 
@@ -117,6 +119,7 @@ func NewMilvusProvider(cfg *config.VectorDBConfig, dimensions int) (VectorStoreP
 	}
 	ctx := context.Background()
 	if err := provider.CreateCollection(ctx, dimensions); err != nil {
+		_ = milvusClient.Close()
 		return nil, err
 	}
 	return provider, nil
