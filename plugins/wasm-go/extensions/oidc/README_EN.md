@@ -255,9 +255,9 @@ Directly login using a RAM user or click the main account login.
 #### Successful Login Redirects to Service Page
 ![aliyun_result](https://gw.alicdn.com/imgextra/i3/O1CN015pGvi51eakt3pFS8Y_!!6000000003888-0-tps-3840-2160.jpg)
 
-### Github Configuration Example
+### GitHub Configuration Example
 
-#### Step 1: Configure Github OAuth App
+#### Step 1: Configure GitHub OAuth App
 
 Create a new OAuth App: https://github.com/settings/developers
 

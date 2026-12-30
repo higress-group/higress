@@ -169,13 +169,13 @@ match_list:
 
 **注**：必须先配置服务来源，wasm插件在初始化时需要访问配置的服务获取openid-configuration
 
-#### 访问服务页面，未登陆的话进行跳转
+#### 访问服务页面，未登录的话进行跳转
 
 ![auth0_login](https://gw.alicdn.com/imgextra/i3/O1CN01hVNk0C1gkUWLwuC0N_!!6000000004180-0-tps-3840-2160.jpg)
 
-#### 登陆成功跳转到服务页面
+#### 登录成功跳转到服务页面
 
-headers中可以看到携带了_oauth2_proxy 的cookie用于下次登陆访问，Authorization对应IDToken用于后端服务获得用户信息
+headers中可以看到携带了_oauth2_proxy 的cookie用于下次登录访问，Authorization对应IDToken用于后端服务获得用户信息
 
 ![auth0 service](https://gw.alicdn.com/imgextra/i1/O1CN01vyrB6u1xPHep1RRqb_!!6000000006435-2-tps-3840-2160.png)
 
@@ -230,11 +230,11 @@ match_list:
       match_rule_type: 'prefix'
 ```
 
-#### 访问服务页面，未登陆的话进行跳转
+#### 访问服务页面，未登录的话进行跳转
 
 ![keycloak_login](https://gw.alicdn.com/imgextra/i4/O1CN01HLcl7r1boXwwnzGqA_!!6000000003512-0-tps-3840-2160.jpg)
 
-#### 登陆成功跳转到服务页面
+#### 登录成功跳转到服务页面
 
 ![keycloak service](https://gw.alicdn.com/imgextra/i1/O1CN01vyrB6u1xPHep1RRqb_!!6000000006435-2-tps-3840-2160.png)
 
@@ -285,7 +285,7 @@ match_list:
    match_rule_type: prefix
 ```
 
-#### 访问服务页面，未登陆的话进行跳转
+#### 访问服务页面，未登录的话进行跳转
 
 ![aliyun_login_1](https://gw.alicdn.com/imgextra/i1/O1CN01L379Uk1b2umAraylT_!!6000000003408-0-tps-3840-2160.jpg)
 
@@ -293,13 +293,13 @@ match_list:
 
 ![aliyun_login_2](https://gw.alicdn.com/imgextra/i1/O1CN01pfdA3l27Dy2TL83NA_!!6000000007764-0-tps-3840-2160.jpg)
 
-#### 登陆成功跳转到服务页面
+#### 登录成功跳转到服务页面
 
 ![aliyun_result](https://gw.alicdn.com/imgextra/i3/O1CN015pGvi51eakt3pFS8Y_!!6000000003888-0-tps-3840-2160.jpg)
 
-### Github 配置示例
+### GitHub 配置示例
 
-#### Step 1: 配置 Github OAuth应用
+#### Step 1: 配置 GitHub OAuth应用
 
 通过 https://github.com/settings/developers 创建OAuthApp
 
@@ -336,11 +336,11 @@ match_list:
       match_rule_type: 'prefix'
 ```
 
-#### 访问服务页面，未登陆的话进行跳转
+#### 访问服务页面，未登录的话进行跳转
 
 ![github_login](https://www.helloimg.com/i/2024/12/31/6773983f64b3c.png)
 
-#### 登陆成功跳转到服务页面
+#### 登录成功跳转到服务页面
 
 配置了`pass_access_token=true`后会在`X-Forwarded-Access-Token`header头中携带access_token
 
