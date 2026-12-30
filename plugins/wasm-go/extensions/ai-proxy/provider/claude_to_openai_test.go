@@ -1642,7 +1642,7 @@ func TestClaudeToOpenAIConverter_streaming_tool_call_smoke(t *testing.T) {
 func TestClaudeToOpenAIConverter_ConvertOpenAIStreamResponseToClaude_Compatibility(t *testing.T) {
 	t.Run("finish_reason empty string should not stop stream", func(t *testing.T) {
 		converter := &ClaudeToOpenAIConverter{}
-	ctx := newMapCtx()
+		ctx := newMapCtx()
 
 		chunk1 := `data: {"id":"stream-1","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":""}],"created":1,"model":"m","object":"chat.completion.chunk"}` + "\n\n"
 		out1, err := converter.ConvertOpenAIStreamResponseToClaude(ctx, []byte(chunk1), false)
@@ -1668,7 +1668,7 @@ func TestClaudeToOpenAIConverter_ConvertOpenAIStreamResponseToClaude_Compatibili
 
 	t.Run("usage in every chunk should not trigger early message_stop", func(t *testing.T) {
 		converter := &ClaudeToOpenAIConverter{}
-	ctx := newMapCtx()
+		ctx := newMapCtx()
 
 		chunkStart := `data: {"id":"stream-2","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}],"created":1,"model":"m","object":"chat.completion.chunk"}` + "\n\n"
 		_, err := converter.ConvertOpenAIStreamResponseToClaude(ctx, []byte(chunkStart), false)
@@ -1791,4 +1791,25 @@ func TestFullyCachedClaudeUsage(t *testing.T) {
 	empty, err := json.Marshal(claudeTextGenUsage{})
 	require.NoError(t, err)
 	assert.JSONEq(t, "{}", string(empty))
+}
+
+func TestClaudeUsagePresence(t *testing.T) {
+	c := &ClaudeToOpenAIConverter{}
+	for _, tc := range []struct{ name, fields, want string }{
+		{"missing", "", "{}"},
+		{"uncached", `,"usage":{"prompt_tokens":12,"completion_tokens":1,"total_tokens":13}`, `{"input_tokens":12,"output_tokens":1}`},
+		{"output only", `,"usage":{"completion_tokens":1}`, `{"output_tokens":1}`},
+		{"zero without cache", `,"usage":{"prompt_tokens":0,"completion_tokens":1,"total_tokens":1}`, `{"output_tokens":1}`},
+		{"non-additive total", `,"usage":{"prompt_tokens":12,"completion_tokens":1,"total_tokens":25,"prompt_tokens_details":{"cached_tokens":12}}`, `{"input_tokens":12,"output_tokens":1,"cache_read_input_tokens":12}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := c.ConvertOpenAIResponseToClaude(nil, []byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]`+tc.fields+"}"))
+			require.NoError(t, err)
+			var out struct {
+				Usage json.RawMessage `json:"usage"`
+			}
+			require.NoError(t, json.Unmarshal(body, &out))
+			require.JSONEq(t, tc.want, string(out.Usage))
+		})
+	}
 }
