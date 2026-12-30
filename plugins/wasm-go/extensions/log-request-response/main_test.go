@@ -151,6 +151,31 @@ var defaultValuesConfig = func() json.RawMessage {
 	return data
 }()
 
+// 测试配置：maxSize 显式为 0 - 应回退到默认 10KB（与 spec.yaml 去掉 minimum:1 后的契约一致）
+var zeroMaxSizeConfig = func() json.RawMessage {
+	data, _ := json.Marshal(map[string]interface{}{
+		"request": map[string]interface{}{
+			"headers": map[string]interface{}{
+				"enabled": true,
+			},
+			"body": map[string]interface{}{
+				"enabled": true,
+				"maxSize": 0,
+			},
+		},
+		"response": map[string]interface{}{
+			"headers": map[string]interface{}{
+				"enabled": true,
+			},
+			"body": map[string]interface{}{
+				"enabled": true,
+				"maxSize": 0,
+			},
+		},
+	})
+	return data
+}()
+
 // 测试配置：最小配置 - 只启用必要的功能
 var minimalConfig = func() json.RawMessage {
 	data, _ := json.Marshal(map[string]interface{}{
@@ -277,6 +302,22 @@ func TestParseConfig(t *testing.T) {
 			require.Len(t, pluginConfig.Response.Body.ContentTypes, 4)
 			require.Contains(t, pluginConfig.Response.Body.ContentTypes, "application/json")
 			require.Contains(t, pluginConfig.Response.Body.ContentTypes, "text/html")
+		})
+
+		// 测试 maxSize 显式为 0 - 应回退到默认 10KB
+		t.Run("zero maxSize falls back to default", func(t *testing.T) {
+			host, status := test.NewTestHost(zeroMaxSizeConfig)
+			defer host.Reset()
+			require.Equal(t, types.OnPluginStartStatusOK, status)
+
+			config, err := host.GetMatchConfig()
+			require.NoError(t, err)
+			require.NotNil(t, config)
+
+			pluginConfig := config.(*PluginConfig)
+			// maxSize 为 0 时应回退到默认 10KB，而不是被当作合法的小限制
+			require.Equal(t, 10*1024, pluginConfig.Request.Body.MaxSize)
+			require.Equal(t, 10*1024, pluginConfig.Response.Body.MaxSize)
 		})
 
 		// 测试最小配置

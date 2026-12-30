@@ -68,7 +68,7 @@ response:
 go mod tidy
 
 # 编译
-GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o ./main.wasm ./main.go
+GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o ./plugin.wasm .
 ```
 
 ## 访问日志配置
