@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/alibaba/higress/plugins/wasm-go/extensions/ai-proxy/config"
@@ -131,5 +132,48 @@ func TestOnStreamingResponseBody_matrix(t *testing.T) {
 			out := OnStreamingResponseBodyForTest(ctx, c, in, false)
 			require.Equal(t, in, out)
 		})
+	})
+}
+
+func TestQwenNativeStreamEnd(t *testing.T) {
+	wasmtest.RunGoTest(t, func(t *testing.T) {
+		cfg := json.RawMessage(`{"provider":{"type":"qwen","apiTokens":["test"],"qwenEnableCompatible":false}}`)
+		host, st := wasmtest.NewTestHost(cfg)
+		require.Equal(t, types.OnPluginStartStatusOK, st)
+		defer host.Reset()
+		var pc config.PluginConfig
+		pc.FromJson(gjson.ParseBytes(cfg))
+		require.NoError(t, pc.Validate())
+		require.NoError(t, pc.Complete())
+		for _, reason := range []string{"stop", "length", "tool_calls"} {
+			ctx := test.NewMockHttpContext()
+			ctx.SetContext(provider.CtxKeyApiName, provider.ApiNameChatCompletion)
+			prefix := "event:result\ndata:" + `{"output":{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"`
+			more := prefix + `null"}]}}` + "\n\n"
+			require.NotContains(t, string(OnStreamingResponseBodyForTest(ctx, pc, []byte(more), false)), "[DONE]")
+			end := prefix + reason + `"}]},"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}` + "\n\n"
+			out := string(OnStreamingResponseBodyForTest(ctx, pc, []byte(end[:25]), false))
+			out += string(OnStreamingResponseBodyForTest(ctx, pc, []byte(end[25:]), false))
+			require.Contains(t, out, `"finish_reason":"`+reason+`"`)
+			require.Contains(t, out, `"total_tokens":3`)
+			require.True(t, strings.HasSuffix(out, "data: [DONE]\n\n"), out)
+			require.Empty(t, OnStreamingResponseBodyForTest(ctx, pc, []byte("data: [DONE]\n\n"), true))
+		}
+		ctx := test.NewMockHttpContext()
+		ctx.SetContext(provider.CtxKeyApiName, provider.ApiNameChatCompletion)
+		partial := "data: " + `{"output":{"choices":[{"message":{"content":"a"},"finish_reason":"null"}]},"usage":{"total_tokens":1}}` + "\n\n"
+		require.NotContains(t, string(OnStreamingResponseBodyForTest(ctx, pc, []byte(partial), false)), "[DONE]")
+		end := "data: " + `{"output":{"choices":[{"message":{"content":"a"},"finish_reason":"stop"}]}}` + "\n\n"
+		out := string(OnStreamingResponseBodyForTest(ctx, pc, []byte(end+end+"data: [DONE]\n\n"), false))
+		require.Equal(t, 1, strings.Count(out, "[DONE]"))
+		require.Empty(t, OnStreamingResponseBodyForTest(ctx, pc, []byte(partial), true))
+		var compatible config.PluginConfig
+		compatible.FromJson(gjson.Parse(strings.Replace(string(cfg), "false", "true", 1)))
+		require.NoError(t, compatible.Validate())
+		require.NoError(t, compatible.Complete())
+		ctx = test.NewMockHttpContext()
+		ctx.SetContext(provider.CtxKeyApiName, provider.ApiNameChatCompletion)
+		require.NotContains(t, string(OnStreamingResponseBodyForTest(ctx, compatible, []byte(end), false)), "[DONE]")
+		require.Equal(t, "data: [DONE]\n\n", string(OnStreamingResponseBodyForTest(ctx, compatible, []byte("data: [DONE]\n\n"), true)))
 	})
 }

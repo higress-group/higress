@@ -244,6 +244,10 @@ func (m *qwenProvider) OnStreamingEvent(ctx wrapper.HttpContext, name ApiName, e
 		modifiedEvent.Data = string(responseBody)
 		outputEvents = append(outputEvents, modifiedEvent)
 	}
+	// Native Qwen ends with finish_reason. Emit the OpenAI terminator after usage.
+	if len(responses) > 0 && responses[len(responses)-1].Usage != nil {
+		outputEvents = append(outputEvents, StreamEvent{Data: streamEndDataValue})
+	}
 	return outputEvents, nil
 }
 
