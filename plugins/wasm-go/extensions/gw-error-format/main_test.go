@@ -208,6 +208,7 @@ func TestParseConfig(t *testing.T) {
 func TestOnHttpResponseHeader(t *testing.T) {
 	test.RunTest(t, func(t *testing.T) {
 		// 测试状态码匹配 - 没有 x-envoy-upstream-service-time 头
+		// 有 match.responsebody 配置时，状态码和 header 改写推迟到 body 阶段
 		t.Run("status code match - no upstream service time header", func(t *testing.T) {
 			host, status := test.NewTestHost(basicConfig)
 			defer host.Reset()
@@ -221,30 +222,17 @@ func TestOnHttpResponseHeader(t *testing.T) {
 
 			require.Equal(t, types.ActionContinue, action)
 
-			// 验证状态码是否被替换
+			// 由于 basicConfig 规则配置了 match.responsebody，
+			// 状态码和 header 的改写推迟到 body 阶段，header 回调仅存储匹配的规则索引。
 			responseHeaders := host.GetResponseHeaders()
-			statusCodeFound := false
+			statusCode403Found := false
 			for _, header := range responseHeaders {
-				if header[0] == ":status" && header[1] == "200" {
-					statusCodeFound = true
+				if header[0] == ":status" && header[1] == "403" {
+					statusCode403Found = true
 					break
 				}
 			}
-			require.True(t, statusCodeFound, "Status code should be replaced to 200")
-
-			// 验证自定义响应头是否被添加
-			customHeaderFound := false
-			contentTypeHeaderFound := false
-			for _, header := range responseHeaders {
-				if header[0] == "custom-header" && header[1] == "test-value" {
-					customHeaderFound = true
-				}
-				if header[0] == "content-type" && header[1] == "application/json;charset=UTF-8" {
-					contentTypeHeaderFound = true
-				}
-			}
-			require.True(t, customHeaderFound, "Custom header should be added")
-			require.True(t, contentTypeHeaderFound, "Content-Type header should be replaced")
+			require.True(t, statusCode403Found, "Status code should remain 403 in header phase when match.responsebody is configured")
 
 			host.CompleteHttp()
 		})
@@ -321,16 +309,16 @@ func TestOnHttpResponseHeader(t *testing.T) {
 
 			require.Equal(t, types.ActionContinue, action)
 
-			// 验证状态码是否被替换
+			// 验证有 match.responsebody 时状态码推迟到 body 阶段改写
 			responseHeaders := host.GetResponseHeaders()
-			statusCodeFound := false
+			statusCode403Found := false
 			for _, header := range responseHeaders {
-				if header[0] == ":status" && header[1] == "200" {
-					statusCodeFound = true
+				if header[0] == ":status" && header[1] == "403" {
+					statusCode403Found = true
 					break
 				}
 			}
-			require.True(t, statusCodeFound, "Status code should be replaced to 200 for 403 match")
+			require.True(t, statusCode403Found, "Status code should remain 403 in header phase")
 
 			host.CompleteHttp()
 		})
@@ -391,10 +379,25 @@ func TestOnHttpResponseBody(t *testing.T) {
 			expectedBody := `{"code":401,"message":"User is not authenticated"}`
 			require.Equal(t, expectedBody, string(responseBody), "Response body should be replaced")
 
+			// 验证 body 匹配时状态码和 header 也在 body 阶段被正确改写
+			responseHeaders := host.GetResponseHeaders()
+			statusCode200Found := false
+			contentTypeFound := false
+			for _, header := range responseHeaders {
+				if header[0] == ":status" && header[1] == "200" {
+					statusCode200Found = true
+				}
+				if header[0] == "content-type" && header[1] == "application/json;charset=UTF-8" {
+					contentTypeFound = true
+				}
+			}
+			require.True(t, statusCode200Found, "Status code should be rewritten to 200 when body matches")
+			require.True(t, contentTypeFound, "Content-Type should be rewritten when body matches")
+
 			host.CompleteHttp()
 		})
 
-		// 测试响应体不匹配
+		// 测试响应体不匹配 — 回归测试：body 不匹配时不应改写状态码和 header
 		t.Run("response body no match", func(t *testing.T) {
 			host, status := test.NewTestHost(basicConfig)
 			defer host.Reset()
@@ -416,6 +419,21 @@ func TestOnHttpResponseBody(t *testing.T) {
 			// 响应体应该保持不变
 			responseBody := host.GetResponseBody()
 			require.Equal(t, "Different error message", string(responseBody), "Response body should remain unchanged")
+
+			// 回归测试：body 不匹配时，状态码和 header 也应保持原始值
+			responseHeaders := host.GetResponseHeaders()
+			statusCode403Found := false
+			contentTypeTextPlainFound := false
+			for _, header := range responseHeaders {
+				if header[0] == ":status" && header[1] == "403" {
+					statusCode403Found = true
+				}
+				if header[0] == "content-type" && header[1] == "text/plain" {
+					contentTypeTextPlainFound = true
+				}
+			}
+			require.True(t, statusCode403Found, "Status code should remain 403 when body does not match")
+			require.True(t, contentTypeTextPlainFound, "Content-Type should remain text/plain when body does not match")
 
 			host.CompleteHttp()
 		})
