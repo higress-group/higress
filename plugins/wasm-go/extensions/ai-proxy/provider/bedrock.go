@@ -962,7 +962,7 @@ func (b *bedrockProvider) buildBedrockTextGenerationRequest(origRequest *chatCom
 	}
 
 	// Use the mapped model, not the client alias. Explicit additional fields are merged below.
-	allowThinking := !strings.HasPrefix(origRequest.Model, "global.openai.")
+	allowThinking := !isBedrockOpenAIModel(origRequest.Model)
 	thinking := bedrockThinkingFromClaudeConfig(origRequest.ClaudeThinking)
 	if allowThinking && thinking != nil {
 		request.AdditionalModelRequestFields["thinking"] = thinking
@@ -992,8 +992,15 @@ func (b *bedrockProvider) buildBedrockTextGenerationRequest(origRequest *chatCom
 		}
 	}
 
+	// Choose tools against the final fields, including explicit overrides.
+	for key, value := range b.config.bedrockAdditionalFields {
+		request.AdditionalModelRequestFields[key] = value
+	}
 	if origRequest.Tools != nil && origRequest.getToolChoiceType() != "none" {
-		_, hasThinking := request.AdditionalModelRequestFields["thinking"]
+		thinkingConfig, hasThinking := request.AdditionalModelRequestFields["thinking"]
+		if cfg, ok := thinkingConfig.(map[string]interface{}); ok && cfg["type"] == "disabled" {
+			hasThinking = false
+		}
 		request.ToolConfig = &bedrockToolConfig{}
 		request.ToolConfig.ToolChoice.Auto = &struct{}{}
 		if choice_type := origRequest.getToolChoiceType(); choice_type != "" {
@@ -1026,10 +1033,6 @@ func (b *bedrockProvider) buildBedrockTextGenerationRequest(origRequest *chatCom
 				},
 			})
 		}
-	}
-
-	for key, value := range b.config.bedrockAdditionalFields {
-		request.AdditionalModelRequestFields[key] = value
 	}
 
 	return json.Marshal(request)
@@ -1179,6 +1182,22 @@ func normalizePromptCacheRetention(retention string) string {
 		return "in_memory"
 	}
 	return normalized
+}
+
+// Bedrock accepts base model IDs, inference profiles and resource ARNs.
+func isBedrockOpenAIModel(model string) bool {
+	if decoded, err := url.PathUnescape(model); err == nil {
+		model = decoded
+	}
+	if strings.HasPrefix(model, "arn:") {
+		model = model[strings.LastIndexByte(model, '/')+1:]
+	}
+	prefix, rest, _ := strings.Cut(model, ".")
+	switch prefix {
+	case "global", "us", "eu", "apac", "us-gov", "au", "jp":
+		model = rest
+	}
+	return strings.HasPrefix(model, "openai.")
 }
 
 func isPromptCacheSupportedModel(model string) bool {
