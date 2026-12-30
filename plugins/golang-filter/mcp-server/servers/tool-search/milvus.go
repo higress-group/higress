@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/alibaba/higress/plugins/golang-filter/mcp-server/servers/internal/milvusclient"
 	"github.com/alibaba/higress/plugins/golang-filter/mcp-server/servers/rag/config"
 	"github.com/alibaba/higress/plugins/golang-filter/mcp-server/servers/rag/schema"
 	"github.com/milvus-io/milvus-sdk-go/v2/client"
@@ -29,7 +30,7 @@ func NewMilvusVectorStoreProvider(cfg *config.VectorDBConfig, dimensions int) (*
 		connectParam.Password = cfg.Password
 	}
 
-	milvusClient, err := client.NewClient(context.Background(), connectParam)
+	milvusClient, err := milvusclient.Dial(connectParam)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create milvus client: %w", err)
 	}
