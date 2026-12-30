@@ -50,7 +50,7 @@ func CreateToolResult(data []byte, contentType string) (*mcp.CallToolResult, err
 
 // CreateErrorResult creates an error result for tool calls
 func CreateErrorResult(message string) (*mcp.CallToolResult, error) {
-	return nil, fmt.Errorf(message)
+	return nil, fmt.Errorf("%s", message)
 }
 
 // GetStringParam safely extracts a string parameter from arguments

@@ -4,6 +4,8 @@ ARG GOPROXY
 ARG GO_FILTER_NAME
 ARG GOARCH
 
+# Honor the module toolchain even when the base image sets GOTOOLCHAIN=local.
+ENV GOTOOLCHAIN=auto
 ENV GOFLAGS=-buildvcs=false
 ENV GOPROXY=${GOPROXY}
 ENV GOARCH=${GOARCH}
