@@ -1,11 +1,33 @@
 package provider
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestChatCompletionRequestStop(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want []string
+	}{
+		{`{}`, nil},
+		{`{"stop":null}`, nil},
+		{`{"stop":[]}`, []string{}},
+		{`{"stop":"\nEND"}`, []string{"\nEND"}},
+		{`{"stop":["END","DONE"]}`, []string{"END", "DONE"}},
+	} {
+		var req chatCompletionRequest
+		require.NoError(t, json.Unmarshal([]byte(tc.body), &req), tc.body)
+		assert.Equal(t, tc.want, []string(req.Stop), tc.body)
+	}
+	for _, body := range []string{`{"stop":42}`, `{"stop":["END",false]}`, `{"stop":{}}`} {
+		var req chatCompletionRequest
+		require.Error(t, json.Unmarshal([]byte(body), &req), body)
+	}
+}
 
 // TestChatMessageParseContent covers the array-shaped message content that
 // OpenAI-compatible clients send. ParseContent is fed with raw `any` values
