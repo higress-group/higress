@@ -54,6 +54,13 @@ nodes:
     nodeRegistration:
       kubeletExtraArgs:
         node-labels: "ingress-ready=true"
+  extraMounts:
+    - hostPath: ${PROJECT_DIR}/plugins
+      containerPath: /opt/plugins
+EOF
+
+if [[ "${KIND_USE_NODE_IP:-false}" != true ]]; then
+  cat >> tools/hack/cluster.conf <<'EOF'
   extraPortMappings:
   - containerPort: 80
     hostPort: 80
@@ -61,10 +68,8 @@ nodes:
   - containerPort: 443
     hostPort: 443
     protocol: TCP
-  extraMounts:
-    - hostPath: ${PROJECT_DIR}/plugins
-      containerPath: /opt/plugins
 EOF
+fi
 
 ## Create kind cluster.
 if [[ -z "${KIND_NODE_TAG}" ]]; then
