@@ -208,6 +208,7 @@ func (w *watcher) subscribe(service *fargo.Application) error {
 	callback := func(service *fargo.Application) error {
 		defer w.UpdateService()
 
+		service.Instances = filterUpInstances(service.Instances)
 		if len(service.Instances) != 0 {
 			se, err := w.generateServiceEntry(service)
 			if err != nil {
@@ -248,6 +249,18 @@ func (w *watcher) unsubscribe(serviceName string) error {
 
 func makeHost(serviceName string) string {
 	return serviceName + common.DotSeparator + suffix
+}
+
+// filterUpInstances drops the instances which must not receive traffic: DOWN, STARTING, OUT_OF_SERVICE
+// and UNKNOWN. The official Eureka client does the same by default.
+func filterUpInstances(instances []*fargo.Instance) []*fargo.Instance {
+	upInstances := make([]*fargo.Instance, 0, len(instances))
+	for _, instance := range instances {
+		if instance.Status == fargo.UP {
+			upInstances = append(upInstances, instance)
+		}
+	}
+	return upInstances
 }
 
 func convertMap(m map[string]interface{}) map[string]string {
