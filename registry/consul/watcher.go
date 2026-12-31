@@ -15,6 +15,7 @@
 package consul
 
 import (
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -313,11 +314,22 @@ func (w *watcher) getSubscribeCallback(serviceName string) func(idx uint64, data
 func (w *watcher) generateServiceEntry(host string, services []*consulapi.ServiceEntry) *v1alpha3.ServiceEntry {
 	portList := make([]*v1alpha3.ServicePort, 0)
 	endpoints := make([]*v1alpha3.WorkloadEntry, 0)
+	resolution := v1alpha3.ServiceEntry_STATIC
 
 	for _, service := range services {
 		// service status: maintenance > critical > warning > passing
 		if service.Checks.AggregatedStatus() != ConsulHealthPassing {
 			continue
+		}
+
+		address := getInstanceAddress(service)
+		if address == "" {
+			log.Warnf("consul service %s instance %s has no address, skip", host, service.Service.ID)
+			continue
+		}
+		if net.ParseIP(address) == nil {
+			// A domain name is dropped from a STATIC service, which would have no endpoint then.
+			resolution = v1alpha3.ServiceEntry_DNS
 		}
 
 		metaData := make(map[string]string, 0)
@@ -341,7 +353,7 @@ func (w *watcher) generateServiceEntry(host string, services []*consulapi.Servic
 		}
 
 		endpoint := v1alpha3.WorkloadEntry{
-			Address: service.Service.Address,
+			Address: address,
 			Ports:   map[string]uint32{port.Protocol: port.Number},
 			Labels:  metaData,
 		}
@@ -356,9 +368,21 @@ func (w *watcher) generateServiceEntry(host string, services []*consulapi.Servic
 		Hosts:      []string{host},
 		Ports:      portList,
 		Location:   v1alpha3.ServiceEntry_MESH_INTERNAL,
-		Resolution: v1alpha3.ServiceEntry_STATIC,
+		Resolution: resolution,
 		Endpoints:  endpoints,
 	}
 
 	return se
+}
+
+// getInstanceAddress returns the address of a Consul service instance. The service address is
+// optional in Consul. If it is empty, the address of the node the instance runs on must be used.
+func getInstanceAddress(service *consulapi.ServiceEntry) string {
+	if service.Service.Address != "" {
+		return service.Service.Address
+	}
+	if service.Node != nil {
+		return service.Node.Address
+	}
+	return ""
 }
