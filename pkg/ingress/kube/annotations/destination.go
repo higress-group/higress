@@ -106,6 +106,10 @@ func (a destination) Parse(annotations Annotations, config *Ingress, _ *GlobalCo
 		IngressLog.Debugf("destination generated for ingress %s/%s: %v", config.Namespace, config.Name, dest)
 		destinations = append(destinations, dest)
 	}
+	if len(destinations) == 0 {
+		IngressLog.Errorf("destination has no address within ingress %s/%s", config.Namespace, config.Name)
+		return nil
+	}
 	if weightSum != 100 {
 		IngressLog.Warnf("destination has invalid weight sum %d within ingress %s/%s", weightSum, config.Namespace, config.Name)
 	}
