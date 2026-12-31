@@ -91,6 +91,7 @@ The command removes all the Kubernetes components associated with the chart and 
 | gateway.containerSecurityContext | string | `nil` |  |
 | gateway.env | object | `{}` | Pod environment variables |
 | gateway.hostNetwork | bool | `false` |  |
+| gateway.hostPorts | bool | `false` | Expose httpPort and httpsPort on every node through hostPort, with the gateway in the pod network. Requires gateway.kind set to DaemonSet and a CNI that supports hostPort. |
 | gateway.httpPort | int | `80` |  |
 | gateway.httpsPort | int | `443` |  |
 | gateway.hub | string | `""` |  |
