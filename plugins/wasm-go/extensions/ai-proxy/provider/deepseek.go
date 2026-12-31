@@ -28,6 +28,7 @@ func (m *deepseekProviderInitializer) ValidateConfig(config *ProviderConfig) err
 func (m *deepseekProviderInitializer) DefaultCapabilities() map[string]string {
 	return map[string]string{
 		string(ApiNameChatCompletion):    PathOpenAIChatCompletions,
+		string(ApiNameResponses):         "/responses",
 		string(ApiNameModels):            PathOpenAIModels,
 		string(ApiNameAnthropicMessages): deepseekAnthropicMessagesPath,
 	}
