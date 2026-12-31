@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm"
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/higress-group/wasm-go/pkg/test"
 	"github.com/stretchr/testify/require"
@@ -1499,8 +1500,8 @@ func RunVertexOpenAICompatibleModeOnHttpResponseBodyTests(t *testing.T) {
 			require.Equal(t, types.ActionContinue, action2)
 		})
 
-		// 测试 Vertex OpenAI 兼容模式流式响应处理（Unicode 转义解码）
-		t.Run("vertex openai compatible mode streaming response - unicode escape decoding", func(t *testing.T) {
+		// 测试 Vertex OpenAI 兼容模式流式响应处理（Unicode 转义透传）
+		t.Run("vertex openai compatible mode streaming response - unicode escape passthrough", func(t *testing.T) {
 			host, status := test.NewTestHost(vertexOpenAICompatibleModeConfig)
 			defer host.Reset()
 			require.Equal(t, types.OnPluginStartStatusOK, status)
@@ -1515,7 +1516,10 @@ func RunVertexOpenAICompatibleModeOnHttpResponseBodyTests(t *testing.T) {
 
 			// 设置流式请求体
 			requestBody := `{"model":"gemini-2.0-flash","messages":[{"role":"user","content":"test"}],"stream":true}`
-			host.CallOnHttpRequestBody([]byte(requestBody))
+			require.NoError(t, proxywasm.SetSharedData("vertex-us-central1-test-project-id-access-token",
+				[]byte(`{"token":"test-token","expireAt":4102444800}`), 0))
+			require.Equal(t, types.ActionContinue, host.CallOnHttpRequestBody([]byte(requestBody)))
+			require.NoError(t, host.SetProperty([]string{"response", "code_details"}, []byte("via_upstream")))
 
 			// 设置流式响应头
 			responseHeaders := [][2]string{
@@ -1524,26 +1528,33 @@ func RunVertexOpenAICompatibleModeOnHttpResponseBodyTests(t *testing.T) {
 			}
 			host.CallOnHttpResponseHeaders(responseHeaders)
 
-			// 模拟带有 Unicode 转义的流式响应（Vertex AI OpenAI-compatible API 可能返回的格式）
-			// \u4e2d\u6587 = 中文
-			chunkWithUnicode := `data: {"id":"chatcmpl-abc123","object":"chat.completion.chunk","created":1729986750,"model":"gemini-2.0-flash","choices":[{"index":0,"delta":{"role":"assistant","content":"\u4e2d\u6587\u6d4b\u8bd5"},"finish_reason":null}]}`
+			// 将一个 Unicode 转义拆在两个 HTTP 分块中，保留 SSE 事件结束符。
+			chunks := []string{
+				`data: {"choices":[{"delta":{"content":"\ud83d\ude00 \u4e`,
+				`2d\u6587 \ud83c\udf7d\ufe0f \u0022q\u0022 a\u000ab \\u4e2d"}}]}` + "\n\n",
+			}
+			var response strings.Builder
+			for i, chunk := range chunks {
+				action := host.CallOnHttpStreamingResponseBody([]byte(chunk), i == len(chunks)-1)
+				require.Equal(t, types.ActionContinue, action)
+				body := host.GetResponseBody()
+				require.Equal(t, chunk, string(body), "chunk %d", i)
+				response.Write(body)
+			}
 
-			// 处理流式响应体 - 应该解码 Unicode 转义
-			action := host.CallOnHttpStreamingResponseBody([]byte(chunkWithUnicode), false)
-			require.Equal(t, types.ActionContinue, action)
-
-			// 验证响应体中的 Unicode 转义已被解码
-			responseBody := host.GetResponseBody()
-			require.NotNil(t, responseBody)
-
-			responseStr := string(responseBody)
-			// 应该包含解码后的中文字符，而不是 \uXXXX 转义序列
-			require.Contains(t, responseStr, "中文测试", "Unicode escapes should be decoded to Chinese characters")
-			require.NotContains(t, responseStr, `\u4e2d`, "Should not contain Unicode escape sequences")
+			var parsed struct {
+				Choices []struct {
+					Delta struct {
+						Content string `json:"content"`
+					} `json:"delta"`
+				} `json:"choices"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(response.String(), "data: ")), &parsed))
+			require.Equal(t, "😀 中文 🍽️ \"q\" a\nb \\u4e2d", parsed.Choices[0].Delta.Content)
 		})
 
-		// 测试 Vertex OpenAI 兼容模式非流式响应处理（Unicode 转义解码）
-		t.Run("vertex openai compatible mode response body - unicode escape decoding", func(t *testing.T) {
+		// 测试 Vertex OpenAI 兼容模式非流式响应处理（Unicode 转义透传）
+		t.Run("vertex openai compatible mode response body - unicode escape passthrough", func(t *testing.T) {
 			host, status := test.NewTestHost(vertexOpenAICompatibleModeConfig)
 			defer host.Reset()
 			require.Equal(t, types.OnPluginStartStatusOK, status)
@@ -1558,7 +1569,10 @@ func RunVertexOpenAICompatibleModeOnHttpResponseBodyTests(t *testing.T) {
 
 			// 设置请求体
 			requestBody := `{"model":"gemini-2.0-flash","messages":[{"role":"user","content":"test"}]}`
-			host.CallOnHttpRequestBody([]byte(requestBody))
+			require.NoError(t, proxywasm.SetSharedData("vertex-us-central1-test-project-id-access-token",
+				[]byte(`{"token":"test-token","expireAt":4102444800}`), 0))
+			require.Equal(t, types.ActionContinue, host.CallOnHttpRequestBody([]byte(requestBody)))
+			require.NoError(t, host.SetProperty([]string{"response", "code_details"}, []byte("via_upstream")))
 
 			// 设置响应头
 			responseHeaders := [][2]string{
@@ -1568,21 +1582,30 @@ func RunVertexOpenAICompatibleModeOnHttpResponseBodyTests(t *testing.T) {
 			host.CallOnHttpResponseHeaders(responseHeaders)
 
 			// 模拟带有 Unicode 转义的响应体
-			// \u76c8\u5229\u80fd\u529b = 盈利能力
-			responseBodyWithUnicode := `{"id":"chatcmpl-abc123","object":"chat.completion","created":1729986750,"model":"gemini-2.0-flash","choices":[{"index":0,"message":{"role":"assistant","content":"\u76c8\u5229\u80fd\u529b\u5206\u6790"},"finish_reason":"stop"}]}`
+			// \u76c8\u5229\u80fd\u529b = 盈利能力, \ud83c\udf1f = 🌟
+			responseBodyWithUnicode := `{"id":"chatcmpl-abc123","object":"chat.completion","created":1729986750,"model":"gemini-2.0-flash","choices":[{"index":0,"message":{"role":"assistant","content":"\u76c8\u5229\u80fd\u529b\u5206\u6790 \ud83c\udf1f \u0022q\u0022 a\u000ab \\u4e2d"},"finish_reason":"stop"}]}`
 
-			// 处理响应体 - 应该解码 Unicode 转义
+			// 处理响应体 - 应该透传，不改写合法 JSON 转义序列
 			action := host.CallOnHttpResponseBody([]byte(responseBodyWithUnicode))
 			require.Equal(t, types.ActionContinue, action)
 
-			// 验证响应体中的 Unicode 转义已被解码
+			// 验证 raw JSON 响应保持原样；客户端解析 JSON 后得到正常文本。
 			processedResponseBody := host.GetResponseBody()
 			require.NotNil(t, processedResponseBody)
 
 			responseStr := string(processedResponseBody)
-			// 应该包含解码后的中文字符
-			require.Contains(t, responseStr, "盈利能力分析", "Unicode escapes should be decoded to Chinese characters")
-			require.NotContains(t, responseStr, `\u76c8`, "Should not contain Unicode escape sequences")
+			require.Equal(t, responseBodyWithUnicode, responseStr, "OpenAI-compatible response should pass through unchanged")
+			require.NotContains(t, responseStr, "�", "Pass-through must not introduce replacement characters")
+
+			var parsed struct {
+				Choices []struct {
+					Message struct {
+						Content string `json:"content"`
+					} `json:"message"`
+				} `json:"choices"`
+			}
+			require.NoError(t, json.Unmarshal(processedResponseBody, &parsed))
+			require.Equal(t, "盈利能力分析 🌟 \"q\" a\nb \\u4e2d", parsed.Choices[0].Message.Content)
 		})
 	})
 }
