@@ -1188,7 +1188,7 @@ func (c *controller) backendToRouteDestination(backend *ingress.IngressBackend, 
 
 	if backend.ServiceName == "" {
 		if config != nil {
-			return config.McpDestination, common.Normal
+			return config.CopyMcpDestination(), common.Normal
 		}
 		return nil, common.InvalidBackendService
 	}

@@ -126,6 +126,20 @@ func (d *DestinationConfig) BackendProtocolForDestination(destination *networkin
 	return d.Protocols[destinationProtocolKey(destination.Host, destination.GetPort().GetNumber())]
 }
 
+// CopyMcpDestination returns a copy of the destinations for a single route. The annotation applies to
+// all paths of an Ingress, while weights, headers and canary destinations are changed per route, so
+// the routes must not share the same objects.
+func (d *DestinationConfig) CopyMcpDestination() []*networking.HTTPRouteDestination {
+	if d == nil {
+		return nil
+	}
+	destinations := make([]*networking.HTTPRouteDestination, 0, len(d.McpDestination))
+	for _, dest := range d.McpDestination {
+		destinations = append(destinations, dest.DeepCopy())
+	}
+	return destinations
+}
+
 func (d *DestinationConfig) HasBackendProtocols() bool {
 	return d != nil && len(d.Protocols) > 0
 }
