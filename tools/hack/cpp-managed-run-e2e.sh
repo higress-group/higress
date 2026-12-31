@@ -54,7 +54,7 @@ module_specs=(
   'envoy/go-control-plane:go-control-plane:4f11f65d9bc54bb8b18f1cc7c25460d3f8afef75'
   'istio/api:api:efc0fe428cccecc0285dbf51e2023f8e0422597c'
   'istio/client-go:client-go:09ed8dc4e7484d303c931fa42df7f7c728296923'
-  'istio/istio:istio:383f79d0ccdba5d856a7f765b97cacba7c209dca'
+  'istio/istio:istio:a2b86d2206a0d567294c15a2394751a7e4659251'
   'istio/pkg:pkg:15c662994e6515201dc106a2ec3de85ed50e8078'
 )
 mkdir -p external
