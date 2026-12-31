@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -984,4 +985,24 @@ func TestGetNestedString(t *testing.T) {
 		},
 	}
 	assert.Equal(t, "", getNestedString(data4, "google", "thought_signature"))
+}
+
+func TestVertexToolSchemaReferences(t *testing.T) {
+	var req chatCompletionRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"tools":[
+ {"type":"function","function":{"name":"lookup","description":"Find a city","parameters":{"type":"object","properties":{"city":{"$ref":"#/$defs/City"}},"$defs":{"City":{"type":"string"}}}}},
+ {"type":"function","function":{"name":"plain","parameters":{"type":"object"}}},
+ {"type":"function","function":{"name":"ping"}},
+ {"type":"function","function":{"name":"ref","parameters":{"$ref":"#"}}}
+ ]}`), &req))
+	out, err := (&vertexProvider{}).buildVertexChatRequest(&req)
+	require.NoError(t, err)
+	body, err := json.Marshal(out.Tools)
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"functionDeclarations":[
+ {"name":"lookup","description":"Find a city","parametersJsonSchema":{"type":"object","properties":{"city":{"$ref":"#/$defs/City"}},"$defs":{"City":{"type":"string"}}}},
+ {"name":"plain","parameters":{"type":"object"}},
+ {"name":"ping"},
+ {"name":"ref","parametersJsonSchema":{"$ref":"#"}}
+ ]}]`, string(body))
 }
