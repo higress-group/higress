@@ -189,6 +189,11 @@ func (m *qwenProvider) onChatCompletionRequestBody(ctx wrapper.HttpContext, body
 		return nil, err
 	}
 
+	// A zero value can mean explicit zero, null, or omission. Only clamp numbers.
+	if request.TopP != 0 || gjson.GetBytes(body, "top_p").Type == gjson.Number {
+		request.TopP = math.Max(qwenTopPMin, math.Min(request.TopP, qwenTopPMax))
+	}
+
 	// Use the qwen multimodal model generation API
 	if strings.HasPrefix(request.Model, qwenVlModelPrefixName) {
 		util.OverwriteRequestPathHeader(headers, qwenMultimodalGenerationPath)
@@ -297,7 +302,7 @@ func (m *qwenProvider) buildQwenTextGenerationRequest(ctx wrapper.HttpContext, o
 			N:                 origRequest.N,
 			Seed:              origRequest.Seed,
 			Temperature:       origRequest.Temperature,
-			TopP:              math.Max(qwenTopPMin, math.Min(origRequest.TopP, qwenTopPMax)),
+			TopP:              origRequest.TopP,
 			IncrementalOutput: streaming && (origRequest.Tools == nil || len(origRequest.Tools) == 0),
 			EnableSearch:      m.config.qwenEnableSearch,
 			PreserveThinking:  shouldEnableQwenPreserveThinking(origRequest.Model, origRequest.Messages),
