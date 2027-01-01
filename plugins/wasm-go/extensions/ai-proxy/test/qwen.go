@@ -8,6 +8,7 @@ import (
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm/types"
 	"github.com/higress-group/wasm-go/pkg/test"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // 测试配置：基本qwen配置
@@ -525,6 +526,36 @@ func RunQwenOnHttpRequestHeadersTests(t *testing.T) {
 
 func RunQwenOnHttpRequestBodyTests(t *testing.T) {
 	test.RunTest(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			extra string
+			want  string
+		}{
+			{"omitted", "", ""},
+			{"null", `,"top_p":null`, ""},
+			{"zero", `,"top_p":0`, "0.000001"},
+			{"fraction", `,"top_p":0.75`, "0.75"},
+			{"one", `,"top_p":1`, "0.999999"},
+		} {
+			t.Run("native top_p "+tc.name, func(t *testing.T) {
+				host, status := test.NewTestHost(basicQwenConfig)
+				defer host.Reset()
+				require.Equal(t, types.OnPluginStartStatusOK, status)
+				host.CallOnHttpRequestHeaders([][2]string{
+					{":authority", "example.com"},
+					{":path", "/v1/chat/completions"},
+					{":method", "POST"},
+					{"Content-Type", "application/json"},
+				})
+				body := `{"model":"qwen-turbo","messages":[{"role":"user","content":"hello"}]` + tc.extra + `}`
+				require.Equal(t, types.ActionContinue, host.CallOnHttpRequestBody([]byte(body)))
+				require.Nil(t, host.GetLocalResponse())
+				params := gjson.GetBytes(host.GetRequestBody(), "parameters")
+				require.Equal(t, "message", params.Get("result_format").String())
+				require.Equal(t, tc.want, params.Get("top_p").Raw)
+			})
+		}
+
 		// 测试qwen请求体处理（聊天完成接口）
 		t.Run("qwen chat completion request body", func(t *testing.T) {
 			host, status := test.NewTestHost(basicQwenConfig)
