@@ -255,8 +255,9 @@ func (i *IngressRouteCache) NewAndAdd(route *WrapperHTTPRoute) {
 		{
 			Name:      svcName,
 			Namespace: namespace,
-			Port:      destination.Port.Number,
-			Weight:    route.HTTPRoute.Route[0].Weight,
+			// The destination annotation allows a destination without a port.
+			Port:   destination.GetPort().GetNumber(),
+			Weight: route.HTTPRoute.Route[0].Weight,
 		},
 	}
 

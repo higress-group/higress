@@ -1102,7 +1102,13 @@ func (c *controller) createDefaultRoute(wrapper *common.WrapperConfig, backend *
 	var routeDestination []*networking.HTTPRouteDestination
 
 	if common.ValidateBackendResource(backend.Resource) {
-		routeDestination = wrapper.AnnotationsConfig.Destination.McpDestination
+		destinationConfig := wrapper.AnnotationsConfig.Destination
+		if destinationConfig == nil || len(destinationConfig.McpDestination) == 0 {
+			IngressLog.Warnf("ignore default backend within ingress %s/%s in cluster %s, no valid destination annotation",
+				wrapper.Config.Namespace, wrapper.Config.Name, c.options.ClusterId)
+			return nil
+		}
+		routeDestination = destinationConfig.McpDestination
 	} else {
 		if backend.ServiceName == "" {
 			return nil

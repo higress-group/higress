@@ -41,6 +41,12 @@ func TestDestinationParse(t *testing.T) {
 		},
 		{
 			input: Annotations{
+				buildHigressAnnotationKey(destinationKey): "\n",
+			},
+			expect: nil,
+		},
+		{
+			input: Annotations{
 				buildHigressAnnotationKey(destinationKey): "100% my-svc.DEFAULT-GROUP.xxxx.nacos:8080 v1",
 			},
 			expect: &DestinationConfig{

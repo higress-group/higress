@@ -974,6 +974,59 @@ func TestHTTPRouteUsesMCPDestinationForResourceBackend(t *testing.T) {
 	}
 }
 
+func TestCreateDefaultRouteDestination(t *testing.T) {
+	apiGroup, otherGroup := "networking.higress.io", "k8s.example.com"
+	mcpBridge := &v1.IngressBackend{Resource: &corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: "McpBridge", Name: "default"}}
+	testCases := map[string]struct {
+		backend     *v1.IngressBackend
+		destination *annotations.DestinationConfig
+		expectHost  string
+	}{
+		"destination without a port": {
+			backend: mcpBridge,
+			destination: &annotations.DestinationConfig{McpDestination: []*networking.HTTPRouteDestination{
+				{Destination: &networking.Destination{Host: "be.static"}, Weight: 100},
+			}},
+			expectHost: "be.static",
+		},
+		"no destination annotation": {backend: mcpBridge},
+		"no destination in the annotation": {
+			backend:     mcpBridge,
+			destination: &annotations.DestinationConfig{},
+		},
+		"resource of another kind": {
+			backend: &v1.IngressBackend{Resource: &corev1.TypedLocalObjectReference{APIGroup: &otherGroup, Kind: "StorageBucket", Name: "static-assets"}},
+		},
+		"service": {
+			backend:    &v1.IngressBackend{Service: &v1.IngressServiceBackend{Name: "be", Port: v1.ServiceBackendPort{Number: 80}}},
+			expectHost: "be.default.svc.cluster.local",
+		},
+		"service without a name": {backend: &v1.IngressBackend{Service: &v1.IngressServiceBackend{}}},
+	}
+
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			c := controller{}
+			route := c.createDefaultRoute(&common.WrapperConfig{
+				Config:            &config.Config{Meta: config.Meta{Namespace: "default", Name: "test"}},
+				AnnotationsConfig: &annotations.Ingress{Destination: testCase.destination},
+			}, testCase.backend, "example.com")
+			if testCase.expectHost == "" {
+				if route != nil {
+					t.Fatalf("expect no default route, got %v", route.HTTPRoute)
+				}
+				return
+			}
+			if route == nil || len(route.HTTPRoute.Route) != 1 {
+				t.Fatalf("expect a default route with one destination, got %v", route)
+			}
+			if got := route.HTTPRoute.Route[0].Destination.Host; got != testCase.expectHost {
+				t.Fatalf("destination host mismatch, want %s, got %s", testCase.expectHost, got)
+			}
+		})
+	}
+}
+
 func TestSSLPassthroughKeepsMCPResourceBackend(t *testing.T) {
 	c := controller{}
 	apiGroup := "networking.higress.io"
