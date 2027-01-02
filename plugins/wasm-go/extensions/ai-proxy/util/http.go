@@ -139,9 +139,21 @@ func MapRequestPathByCapability(apiName string, originPath string, mapping map[s
 			{RegRetrieveVideoPath, "video_id"},
 			{RegRetrieveVideoContentPath, "video_id"},
 			{RegVideoRemixPath, "video_id"},
+			{RegRetrieveFineTuningJobPath, "fine_tuning_job_id"},
+			{RegRetrieveFineTuningJobEventsPath, "fine_tuning_job_id"},
+			{RegRetrieveFineTuningJobCheckpointsPath, "fine_tuning_job_id"},
+			{RegCancelFineTuningJobPath, "fine_tuning_job_id"},
+			{RegResumeFineTuningJobPath, "fine_tuning_job_id"},
+			{RegPauseFineTuningJobPath, "fine_tuning_job_id"},
+			{RegFineTuningCheckpointPermissionPath, "fine_tuned_model_checkpoint"},
+			{RegDeleteFineTuningCheckpointPermissionPath, "fine_tuned_model_checkpoint"},
+			{RegDeleteFineTuningCheckpointPermissionPath, "permission_id"},
 		}
 
 		for _, r := range replacements {
+			if !strings.Contains(mappedPathOnly, "{"+r.key+"}") {
+				continue
+			}
 			if r.regx.MatchString(pathOnly) {
 				subMatch := r.regx.FindStringSubmatch(pathOnly)
 				if subMatch == nil {
