@@ -133,3 +133,21 @@ func TestIngressDomainBuilder(t *testing.T) {
 	assert.Equal(t, string(HTTPS), httpsDomain.Protocol)
 	assert.Equal(t, "test-secret", httpsDomain.SecretName)
 }
+
+func TestIngressRouteCacheDestinationWithoutPort(t *testing.T) {
+	cache := NewIngressRouteCache()
+	cache.NewAndAdd(&WrapperHTTPRoute{
+		HTTPRoute: &networking.HTTPRoute{
+			Name: "default-route",
+			Route: []*networking.HTTPRouteDestination{
+				{Destination: &networking.Destination{Host: "be.static"}, Weight: 100},
+			},
+		},
+		WrapperConfig: &WrapperConfig{Config: &config.Config{}},
+	})
+
+	services := cache.routes["default-route"].ServiceList
+	assert.Len(t, services, 1)
+	assert.Equal(t, uint32(0), services[0].Port)
+	assert.Equal(t, int32(100), services[0].Weight)
+}
