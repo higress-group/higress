@@ -170,6 +170,35 @@ func RunOpenAIParseConfigTests(t *testing.T) {
 
 func RunOpenAIOnHttpRequestHeadersTests(t *testing.T) {
 	test.RunTest(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			method string
+			path   string
+		}{
+			{"GET", "/v1/fine_tuning/jobs/ftjob-123"},
+			{"GET", "/v1/fine_tuning/jobs/ftjob-123/events?limit=10&after=evt-1"},
+			{"GET", "/v1/fine_tuning/jobs/ftjob-123/checkpoints"},
+			{"POST", "/v1/fine_tuning/jobs/ftjob-123/cancel"},
+			{"POST", "/v1/fine_tuning/jobs/ftjob-123/resume"},
+			{"POST", "/v1/fine_tuning/jobs/ftjob-123/pause"},
+			{"GET", "/v1/fine_tuning/checkpoints/ftchkpt-123/permissions"},
+			{"DELETE", "/v1/fine_tuning/checkpoints/ftchkpt-123/permissions/perm-456"},
+		} {
+			t.Run("fine tuning "+tc.method+" "+tc.path, func(t *testing.T) {
+				host, status := test.NewTestHost(basicOpenAIConfig)
+				defer host.Reset()
+				require.Equal(t, types.OnPluginStartStatusOK, status)
+				host.CallOnHttpRequestHeaders([][2]string{
+					{":authority", "example.com"},
+					{":method", tc.method},
+					{":path", "/gateway" + tc.path},
+				})
+				require.Nil(t, host.GetLocalResponse())
+				path, ok := test.GetHeaderValue(host.GetRequestHeaders(), ":path")
+				require.True(t, ok)
+				require.Equal(t, tc.path, path)
+			})
+		}
+
 		// 测试OpenAI请求头处理（聊天完成接口）
 		t.Run("openai chat completion request headers", func(t *testing.T) {
 			host, status := test.NewTestHost(basicOpenAIConfig)
