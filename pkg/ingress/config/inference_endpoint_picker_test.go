@@ -15,6 +15,7 @@
 package config
 
 import (
+	"maps"
 	"testing"
 
 	extensions "istio.io/api/extensions/v1alpha1"
@@ -28,11 +29,20 @@ import (
 )
 
 func TestConvertBuiltinInferenceEndpointPicker(t *testing.T) {
+	t.Run("app", func(t *testing.T) {
+		testConvertBuiltinInferenceEndpointPicker(t, "app", "higress-gateway")
+	})
+	t.Run("higress", func(t *testing.T) {
+		testConvertBuiltinInferenceEndpointPicker(t, "higress", "blue")
+	})
+}
+
+func testConvertBuiltinInferenceEndpointPicker(t *testing.T, key, value string) {
 	ingressConfig := &IngressConfig{
 		namespace: "higress-system",
 		commonOptions: common.Options{
-			GatewaySelectorKey:   "app",
-			GatewaySelectorValue: "higress-gateway",
+			GatewaySelectorKey:   key,
+			GatewaySelectorValue: value,
 		},
 	}
 	virtualService := config.Config{
@@ -53,8 +63,8 @@ func TestConvertBuiltinInferenceEndpointPicker(t *testing.T) {
 		t.Fatalf("unexpected internal plugin identity: %s/%s", got[0].Namespace, got[0].Name)
 	}
 	plugin := got[0].Spec.(*extensions.WasmPlugin)
-	if plugin.Selector.MatchLabels["app"] != "higress-gateway" {
-		t.Fatalf("expected plugin to select the configured gateway, got %v", plugin.Selector.MatchLabels)
+	if labels := plugin.GetSelector().GetMatchLabels(); !maps.Equal(labels, map[string]string{key: value}) {
+		t.Fatalf("expected plugin to select only %s=%s, got %v", key, value, labels)
 	}
 	if plugin.PluginName != "ai-endpoint-picker" || plugin.FailStrategy != extensions.FailStrategy_FAIL_OPEN {
 		t.Fatalf("unexpected internal plugin contract: %+v", plugin)

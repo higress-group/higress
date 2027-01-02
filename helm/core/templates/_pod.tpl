@@ -15,7 +15,7 @@ template:
       {{- with .Values.gateway.revision }}
       istio.io/rev: {{ . }}
       {{- end }}
-      {{- with .Values.gateway.podLabels }}
+      {{- with (omit (.Values.gateway.podLabels | default dict) "higress") }}
         {{- toYaml . | nindent 6 }}
       {{- end }}
       {{- include "gateway.selectorLabels" . | nindent 6 }}

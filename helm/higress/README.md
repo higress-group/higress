@@ -97,7 +97,7 @@ The command removes all the Kubernetes components associated with the chart and 
 | gateway.image | string | `"gateway"` |  |
 | gateway.imagePullPolicy | string | `""` | Specify image pull policy if default behavior isn't desired. Default behavior: latest images will be Always else IfNotPresent. |
 | gateway.kind | string | `"Deployment"` | Use a `DaemonSet` or `Deployment` |
-| gateway.labels | object | `{}` | Labels to apply to all resources |
+| gateway.labels | object | `{}` | Labels for all gateway resources. Use a unique string for `higress` per gateway. A missing, empty or null `higress` defaults to `<namespace>-<gateway name>`. **Breaking change** — Older releases can omit this selector for empty strings, YAML null, or unquoted 0 or false. If missing, recreate the gateway workload in a maintenance window. See the [migration guide](../core/README.md#upgrading-the-gateway). |
 | gateway.metrics.enabled | bool | `false` | If true, create PodMonitor or VMPodScrape for gateway |
 | gateway.metrics.honorLabels | bool | `false` |  |
 | gateway.metrics.interval | string | `""` |  |
@@ -116,7 +116,7 @@ The command removes all the Kubernetes components associated with the chart and 
 | gateway.podAnnotations."prometheus.io/port" | string | `"15020"` |  |
 | gateway.podAnnotations."prometheus.io/scrape" | string | `"true"` |  |
 | gateway.podAnnotations."sidecar.istio.io/inject" | string | `"false"` |  |
-| gateway.podLabels | object | `{}` | Labels to apply to the pod |
+| gateway.podLabels | object | `{}` | Extra Pod labels. The chart reserves `higress` for `gateway.labels.higress`. |
 | gateway.rbac.enabled | bool | `true` | If enabled, roles will be created to enable accessing certificates from Gateways. This is not needed when using http://gateway-api.org/. |
 | gateway.readinessFailureThreshold | int | `30` | The number of successive failed probes before indicating readiness failure. |
 | gateway.readinessInitialDelaySeconds | int | `1` | The initial delay for readiness probes in seconds. |

@@ -47,7 +47,7 @@ spec:
           args:
           - "serve"
           - --gatewaySelectorKey=higress
-          - --gatewaySelectorValue={{ .Release.Namespace }}-{{ include "gateway.name" . }}
+          - {{ printf "--gatewaySelectorValue=%s" (include "gateway.higressLabelValue" .) | quote }}
           - --gatewayHttpPort={{ .Values.gateway.httpPort }}
           - --gatewayHttpsPort={{ .Values.gateway.httpsPort }}
           {{- if not .Values.global.enableStatus }}

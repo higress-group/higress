@@ -24,19 +24,27 @@ app.kubernetes.io/name: {{ include "gateway.name" . }}
 {{- end }}
 {{- end }}
 
+{{/* Preserve false and 0 as label text. Only a missing, null or empty value uses the default. */}}
+{{- define "gateway.higressLabelValue" -}}
+{{- $labels := .Values.gateway.labels -}}
+{{- $value := "" -}}
+{{- if and (hasKey $labels "higress") (ne $labels.higress nil) -}}
+{{- $value = toString $labels.higress -}}
+{{- end -}}
+{{- if eq $value "" -}}
+{{- printf "%s-%s" .Release.Namespace (include "gateway.name" .) -}}
+{{- else -}}
+{{- $value -}}
+{{- end -}}
+{{- end }}
+
 {{- define "gateway.selectorLabels" -}}
 {{- if hasKey .Values.gateway.labels "app" }}
 {{- with .Values.gateway.labels.app }}app: {{.|quote}}
 {{- end}}
 {{- else }}app: {{ include "gateway.name" . }}
 {{- end }}
-{{- if hasKey .Values.gateway.labels "higress" }}
-{{- with .Values.gateway.labels.higress }}
-higress: {{.|quote}}
-{{- end}}
-{{- else }}
-higress: {{ .Release.Namespace }}-{{ include "gateway.name" . }}
-{{- end }}
+higress: {{ include "gateway.higressLabelValue" . | quote }}
 {{- end }}
 
 {{- define "gateway.serviceAccountName" -}}
