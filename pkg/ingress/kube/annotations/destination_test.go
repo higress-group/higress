@@ -163,3 +163,32 @@ func TestDestinationParse(t *testing.T) {
 		})
 	}
 }
+
+func TestCopyMcpDestination(t *testing.T) {
+	var missing *DestinationConfig
+	if got := missing.CopyMcpDestination(); got != nil {
+		t.Fatalf("expect no destinations without a config, got %v", got)
+	}
+
+	newConfig := func() *DestinationConfig {
+		return &DestinationConfig{McpDestination: []*networking.HTTPRouteDestination{
+			{Destination: &networking.Destination{Host: "v1.static", Port: &networking.PortSelector{Number: 80}}, Weight: 30},
+			{Destination: &networking.Destination{Host: "v2.static"}, Weight: 70},
+		}}
+	}
+	ignore := cmpopts.IgnoreUnexported(networking.HTTPRouteDestination{}, networking.Destination{}, networking.PortSelector{})
+
+	config := newConfig()
+	destinations := config.CopyMcpDestination()
+	if diff := cmp.Diff(newConfig().McpDestination, destinations, ignore); diff != "" {
+		t.Fatalf("the copy differs: (-want +got)\n%s", diff)
+	}
+
+	// Changes for one route must not reach the annotation or the other routes.
+	destinations[0].Weight = 100
+	destinations[0].Destination.Port.Number = 8080
+	destinations[1].Destination.Subset = "v2"
+	if diff := cmp.Diff(newConfig(), config, ignore); diff != "" {
+		t.Fatalf("the annotation config was changed: (-want +got)\n%s", diff)
+	}
+}
